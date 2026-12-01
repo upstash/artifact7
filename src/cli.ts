@@ -82,7 +82,9 @@ async function main() {
       process.stdout.write(r.content);
       if (r.comments?.length) {
         process.stderr.write(`\n--- ${r.comments.length} comment(s) ---\n`);
-        for (const c of r.comments) process.stderr.write(`[v${c.version}] ${c.author || 'Anonymous'}: ${c.text}\n`);
+        // Comments come from anyone with the link: strip terminal control codes.
+        const clean = (t: string) => String(t).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+        for (const c of r.comments) process.stderr.write(`[v${c.version}] ${clean(c.author) || 'Anonymous'}: ${clean(c.text)}\n`);
       }
       return;
     }
