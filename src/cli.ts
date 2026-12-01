@@ -14,6 +14,7 @@ const USAGE = `artifact7: publish any file and get a link.
 
 Options:
   --name <name>          file name (decides how it renders); default: the file's name
+  --type <mime>          MIME type when the name has no extension
   --lifetime <time>      10m, 2h, 7d, 1y, forever (default). 0 deletes
   --max-opens <n>        opens allowed from now on, or "unlimited"
   --password <pw>        viewers must enter it ("" removes it)
@@ -26,6 +27,9 @@ Env: ARTIFACT7_URL (default ${BASE})`;
 
 type Opts = Record<string, string | true>;
 
+const FLAGS = new Set(['name', 'type', 'edit', 'lifetime', 'max-opens', 'password', 'base-version', 'version', 'out']);
+const ALIASES: Record<string, string> = { maxOpens: 'max-opens', baseVersion: 'base-version', 'max_opens': 'max-opens', 'base_version': 'base-version' };
+
 function parse(argv: string[]): { pos: string[]; opts: Opts } {
   const pos: string[] = [];
   const opts: Opts = {};
@@ -34,10 +38,14 @@ function parse(argv: string[]): { pos: string[]; opts: Opts } {
     if (a === '-h' || a === '--help') opts.help = true;
     else if (a === '--json') opts.json = true;
     else if (a.startsWith('--')) {
-      const [k, inline] = a.slice(2).split(/=(.*)/s, 2);
+      const [raw, inline] = a.slice(2).split(/=(.*)/s, 2);
+      // Same names as the API work too (--maxOpens). An unknown flag is an error: dropping
+      // --max-open silently would publish a "burn after one open" secret with unlimited opens.
+      const k = FLAGS.has(raw!) ? raw! : ALIASES[raw!];
+      if (!k) die(`unknown option --${raw}. Run artifact7 --help.`);
       const v = inline ?? argv[++i];
-      if (v === undefined) die(`--${k} needs a value`);
-      opts[k!] = v;
+      if (v === undefined) die(`--${raw} needs a value`);
+      opts[k] = v;
     } else pos.push(a);
   }
   return { pos, opts };
@@ -78,14 +86,16 @@ async function main() {
     if (str('version')) body.version = Number(str('version'));
     const r = await call('/api/read', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
     if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
+    const printComments = () => {
+      if (!r.comments?.length) return;
+      process.stderr.write(`\n--- ${r.comments.length} comment(s) ---\n`);
+      // Comments come from anyone with the link: strip terminal control codes.
+      const clean = (t: string) => String(t).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+      for (const c of r.comments) process.stderr.write(`[v${c.version}] ${clean(c.author) || 'Anonymous'}: ${clean(c.text)}\n`);
+    };
     if (typeof r.content === 'string') {
       process.stdout.write(r.content);
-      if (r.comments?.length) {
-        process.stderr.write(`\n--- ${r.comments.length} comment(s) ---\n`);
-        // Comments come from anyone with the link: strip terminal control codes.
-        const clean = (t: string) => String(t).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
-        for (const c of r.comments) process.stderr.write(`[v${c.version}] ${clean(c.author) || 'Anonymous'}: ${clean(c.text)}\n`);
-      }
+      printComments();
       return;
     }
     // The publisher picks the name, so never trust it as a path and never overwrite.
@@ -97,6 +107,7 @@ async function main() {
       die(e.code === 'EEXIST' ? `${out} already exists; pass --out <path>` : e.message),
     );
     process.stderr.write(`saved ${out} (${r.type}, ${r.size} bytes)\n`);
+    printComments();
     return;
   }
 
