@@ -94,7 +94,7 @@ async function main() {
       // Comments come from anyone with the link: strip terminal control codes.
       const clean = (t: string) => String(t).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
       for (const c of r.comments) {
-        const quote = c.quote ? ` on "${clean(c.quote).slice(0, 120)}"` : '';
+        const quote = c.quote ? ` on "${clean(c.quote.replace(/\s+/g, ' ')).slice(0, 120)}"` : '';
         process.stderr.write(`[v${c.version}] ${clean(c.author) || 'Anonymous'}${quote}: ${clean(c.text)}\n`);
       }
     };
