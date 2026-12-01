@@ -19,7 +19,7 @@ Options:
   --password <pw>        viewers must enter it ("" removes it)
   --base-version <n>     refuse the update if the artifact changed since version n
   --version <n>          (read) an older version; needs the editLink
-  --out <path>           (read) where to save a binary file
+  --out <path>           (read) where to save a binary file (default artifact7-<name>; never overwrites)
   --json                 print the full JSON response
 
 Env: ARTIFACT7_URL (default ${BASE})`;
@@ -86,10 +86,14 @@ async function main() {
       }
       return;
     }
-    const out = str('out') ?? r.name;
+    // The publisher picks the name, so never trust it as a path and never overwrite.
+    const safe = String(r.name).replace(/^.*[\\/]/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '') || 'file';
+    const out = str('out') ?? `artifact7-${safe}`;
     const res = await fetch(r.url);
     if (!res.ok) die(`download failed: HTTP ${res.status}`);
-    await writeFile(out, new Uint8Array(await res.arrayBuffer()));
+    await writeFile(out, new Uint8Array(await res.arrayBuffer()), { flag: 'wx' }).catch((e: NodeJS.ErrnoException) =>
+      die(e.code === 'EEXIST' ? `${out} already exists; pass --out <path>` : e.message),
+    );
     process.stderr.write(`saved ${out} (${r.type}, ${r.size} bytes)\n`);
     return;
   }
