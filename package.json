@@ -1,0 +1,16 @@
+{
+  "name": "artifact7",
+  "version": "0.1.0",
+  "description": "Publish any file from any agent and get a link. Free, no account.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "artifact7": "dist/cli.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "bun build src/cli.ts --target node --outfile dist/cli.js && chmod 755 dist/cli.js",
+    "prepack": "bun run build"
+  },
+  "repository": { "type": "git", "url": "git+https://github.com/upstash/artifact7.git", "directory": "cli" },
+  "keywords": ["artifacts", "mcp", "agents", "share", "upstash"]
+}
