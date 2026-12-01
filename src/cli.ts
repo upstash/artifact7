@@ -131,7 +131,7 @@ async function main() {
   if (r.deleted) return void process.stdout.write('deleted\n');
   const lines = [
     r.link,
-    `edit link (keep private): ${r.editLink}`,
+    `edit: ${r.editLink}`,
     `v${r.version} · ${r.type} · ${r.size} bytes` +
       (r.expiresAt ? ` · expires ${r.expiresAt}` : '') +
       (r.opensLeft !== null ? ` · ${r.opensLeft} open(s) left` : '') +
