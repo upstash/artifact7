@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // artifact7 CLI: the same two operations as the MCP server and the HTTP API, publish and read.
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 
@@ -56,7 +57,8 @@ function die(msg: string): never {
   process.exit(1);
 }
 
-const isLink = (s: string) => /^https?:\/\//.test(s);
+/** A link, or a bare artifact id (10 characters) that is not a file here. */
+const isLink = (s: string) => /^https?:\/\//.test(s) || (/^[a-z2-9]{10}$/.test(s) && !existsSync(s));
 
 async function stdin(): Promise<Uint8Array> {
   const chunks: Buffer[] = [];
