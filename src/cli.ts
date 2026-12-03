@@ -17,7 +17,7 @@ Options:
   --name <name>          file name (decides how it renders); default: the file's name
   --type <mime>          MIME type when the name has no extension
   --lifetime <time>      10m, 2h, 7d, 1y, forever (default). 0 deletes
-  --max-opens <n>        opens allowed from now on, or "unlimited"
+  --max-opens <n>        views allowed from now on (1 = view once), or "unlimited"
   --password <pw>        viewers must enter it ("" removes it)
   --base-version <n>     refuse the update if the artifact changed since version n
   --version <n>          (read) an older version; needs the editLink
@@ -137,7 +137,7 @@ async function main() {
     `edit: ${r.editLink}`,
     `v${r.version} · ${r.type} · ${r.size} bytes` +
       (r.expiresAt ? ` · expires ${r.expiresAt}` : '') +
-      (r.opensLeft !== null ? ` · ${r.opensLeft} open(s) left` : '') +
+      (r.opensLeft !== null ? ` · ${r.opensLeft === 1 ? 'view once' : `${r.opensLeft} views left`}` : '') +
       (r.hasPassword ? ' · password' : ''),
   ];
   process.stdout.write(lines.join('\n') + '\n');
