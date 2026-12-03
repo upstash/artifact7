@@ -137,7 +137,7 @@ async function main() {
     `edit: ${r.editLink}`,
     `v${r.version} · ${r.type} · ${r.size} bytes` +
       (r.expiresAt ? ` · expires ${r.expiresAt}` : '') +
-      (r.opensLeft !== null ? ` · ${r.opensLeft === 1 ? 'view once' : `${r.opensLeft} views left`}` : '') +
+      (r.opensLeft !== null ? ` · ${r.opensLeft === 1 ? 'view once' : r.opensLeft <= 0 ? 'opened (no views left)' : `${r.opensLeft} views left`}` : '') +
       (r.hasPassword ? ' · password' : ''),
   ];
   process.stdout.write(lines.join('\n') + '\n');
