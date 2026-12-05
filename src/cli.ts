@@ -136,6 +136,8 @@ const skipped = (name: string) => name.startsWith('.') || name === 'node_modules
 /** Files this small go inline in the publish request; the rest upload to their own URLs. */
 const INLINE_MAX = 256 * 1024;
 const INLINE_TOTAL = 8 * 1024 * 1024;
+/** One file sent in the publish request itself (the server holds up to 16 MB; base64 in JSON adds a third). */
+const SINGLE_MAX = 12 * 1024 * 1024;
 
 async function walk(dir: string, root = dir, out: string[] = []): Promise<string[]> {
   for (const e of await readdir(dir, { withFileTypes: true })) {
@@ -185,11 +187,18 @@ async function put(url: string, body: Uint8Array) {
 async function publishFolder(dir: string, params: Record<string, unknown>) {
   const paths = await walk(dir);
   if (!paths.length) die(`${dir} has no files`);
+  return publishFiles(
+    paths.map((p) => [relative(dir, p).split(sep).join('/'), p]),
+    params,
+  );
+}
+
+/** [artifact path, local file] pairs: small ones inline, the rest by upload URL, then finalize. */
+async function publishFiles(entries: [string, string][], params: Record<string, unknown>) {
   let inlineBytes = 0;
   const files: Record<string, unknown>[] = [];
   const local = new Map<string, string>();
-  for (const p of paths) {
-    const path = relative(dir, p).split(sep).join('/');
+  for (const [path, p] of entries) {
     local.set(path, p);
     const size = statSync(p).size;
     if (size <= INLINE_MAX && inlineBytes + size <= INLINE_TOTAL) {
@@ -298,9 +307,17 @@ async function main() {
     params.name ??= basename(target.replace(/[\\/]+$/, ''));
     r = await publishFolder(target, params);
   } else if (target) {
-    const content = target === '-' ? await stdin() : new Uint8Array(await readFile(target).catch(() => die(`cannot read ${target}`)));
     if (target !== '-' && !params.file) params.name ??= basename(target);
-    if (content.byteLength > 95 * 1024 * 1024) die('files over 95 MB: put it in a folder and publish the folder');
+    const size = target === '-' ? 0 : (statSync(target, { throwIfNoEntry: false })?.size ?? die(`cannot read ${target}`));
+    if (size > SINGLE_MAX) {
+      // Too big to send in one request: the upload path, as a one-file artifact.
+      if (params.file) die(`files over ${SINGLE_MAX / 1024 / 1024} MB inside a site: publish the whole folder`);
+      r = await publishFiles([[String(params.name), target]], params);
+      if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
+      return void process.stdout.write(summary(r) + '\n');
+    }
+    const content = target === '-' ? await stdin() : new Uint8Array(await readFile(target).catch(() => die(`cannot read ${target}`)));
+    if (content.byteLength > SINGLE_MAX) die(`stdin over ${SINGLE_MAX / 1024 / 1024} MB: save it to a file and publish the file`);
     if (params.set || params.resolve || params.replace) r = await postJson('/api/publish', { ...params, content: Buffer.from(content).toString('base64'), encoding: 'base64' });
     else {
       const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
