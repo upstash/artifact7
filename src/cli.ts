@@ -143,6 +143,12 @@ async function walk(dir: string, root = dir, out: string[] = []): Promise<string
     const p = join(dir, e.name);
     if (e.isDirectory()) await walk(p, root, out);
     else if (e.isFile()) out.push(p);
+    else if (e.isSymbolicLink()) {
+      // Linked files are published as files; linked folders are left out (they can loop).
+      const st = statSync(p, { throwIfNoEntry: false });
+      if (st?.isFile()) out.push(p);
+      else process.stderr.write(`skipped ${relative(root, p)} (a link to a folder or to nothing)\n`);
+    }
   }
   return out;
 }
