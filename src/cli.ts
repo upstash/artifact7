@@ -10,6 +10,7 @@ const BASE = (process.env.ARTIFACT7_URL ?? 'https://artifact7.dev').replace(/\/$
 const USAGE = `artifact7: publish any file or folder and get a link.
 
   artifact7 <file|folder> [options]      publish (use - for stdin); a folder is a site, index.html first
+                                         (dotfiles such as .env and node_modules are left out)
   artifact7 <file|folder> --edit <editLink>  update it, same link
   artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve or a setting
   artifact7 <link> [read options]        read an artifact (text to stdout, binary to a file, notes to stderr)
@@ -130,14 +131,15 @@ async function readCmd(link: string, opts: Opts, str: (k: string) => string | un
 
 // ---------- folders ----------
 
-const SKIP = new Set(['.git', 'node_modules', '.DS_Store']);
+/** Never published from a folder: dotfiles (.env, .git, .npmrc) and node_modules. */
+const skipped = (name: string) => name.startsWith('.') || name === 'node_modules';
 /** Files this small go inline in the publish request; the rest upload to their own URLs. */
 const INLINE_MAX = 256 * 1024;
 const INLINE_TOTAL = 8 * 1024 * 1024;
 
 async function walk(dir: string, root = dir, out: string[] = []): Promise<string[]> {
   for (const e of await readdir(dir, { withFileTypes: true })) {
-    if (SKIP.has(e.name)) continue;
+    if (skipped(e.name)) continue;
     const p = join(dir, e.name);
     if (e.isDirectory()) await walk(p, root, out);
     else if (e.isFile()) out.push(p);
@@ -160,10 +162,17 @@ async function readRange(path: string, offset: number, length: number): Promise<
 
 async function put(url: string, body: Uint8Array) {
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, { method: 'PUT', body });
-    if (res.ok || res.status === 409) return; // 409: already uploaded by an earlier try
-    const err = ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`;
-    if (res.status < 500 || attempt >= 2) die(`upload failed: ${err}`);
+    let err: string;
+    try {
+      const res = await fetch(url, { method: 'PUT', body });
+      if (res.ok || res.status === 409) return; // 409: already uploaded by an earlier try
+      err = ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`;
+      if (res.status < 500) die(`upload failed: ${err}`);
+    } catch (e) {
+      err = (e as Error).message; // network error: worth another try
+    }
+    if (attempt >= 2) die(`upload failed: ${err}`);
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
   }
 }
 
@@ -217,6 +226,8 @@ function storeWrites(opts: Opts): Record<string, unknown> | undefined {
     try {
       v = JSON.parse(raw);
     } catch {}
+    // JSON has no Infinity: 1e400 would arrive as null, which deletes the key.
+    if (typeof v === 'number' && !Number.isFinite(v)) v = raw;
     set[kv.slice(0, at)] = v;
   }
   for (const k of (opts.unset as string[] | undefined) ?? []) set[k] = null;
