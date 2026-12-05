@@ -1,35 +1,48 @@
 #!/usr/bin/env node
 // artifact7 CLI: the same two operations as the MCP server and the HTTP API, publish and read.
-import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, join, relative, sep } from 'node:path';
 
-const BASE = (process.env.ARTIFACT7_URL ?? 'https://artifact7.vercel.app').replace(/\/$/, '');
+const BASE = (process.env.ARTIFACT7_URL ?? 'https://artifact7.dev').replace(/\/$/, '');
 
-const USAGE = `artifact7: publish any file and get a link.
+const USAGE = `artifact7: publish any file or folder and get a link.
 
-  artifact7 <file> [options]          publish a file (use - for stdin)
-  artifact7 <file> --edit <editLink>  update it, same link
-  artifact7 --edit <editLink> [opts]  change settings only
-  artifact7 <link> [--password x]     read an artifact (text to stdout, binary to a file)
+  artifact7 <file|folder> [options]      publish (use - for stdin); a folder is a site, index.html first
+  artifact7 <file|folder> --edit <editLink>  update it, same link
+  artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve or a setting
+  artifact7 <link> [read options]        read an artifact (text to stdout, binary to a file, notes to stderr)
 
-Options:
-  --name <name>          file name (decides how it renders); default: the file's name
-  --type <mime>          MIME type when the name has no extension
-  --lifetime <time>      10m, 2h, 7d, 1y, forever (default). 0 deletes
-  --max-opens <n>        views allowed from now on (1 = view once), or "unlimited"
-  --password <pw>        viewers must enter it ("" removes it)
-  --base-version <n>     refuse the update if the artifact changed since version n
-  --version <n>          (read) an older version; needs the editLink
-  --out <path>           (read) where to save a binary file (default artifact7-<name>; never overwrites)
-  --json                 print the full JSON response
+Publish options:
+  --name <name>            file name (decides how it renders); default: the file's name
+  --type <mime>            MIME type when the name has no extension
+  --file <path>            which file of a site the content or --replace changes
+  --replace <find> --with <text>   swap text that appears exactly once (repeat both for more)
+  --set <key>=<json>       write a store key (repeatable; a value that is not JSON is a string)
+  --unset <key>            delete a store key
+  --resolve <noteId>[=<reply>]  close a viewer's note (repeatable)
+  --lifetime <time>        10m, 2h, 7d, 1y, forever (default). 0 deletes
+  --max-opens <n>          views allowed from now on (1 = view once), or "unlimited"
+  --password <pw>          viewers must enter it ("" removes it)
+
+Read options:
+  --find <text>            lines containing it, with context
+  --prefix <prefix>        store keys under it (tasks/), or one key
+  --file <path>            a file of a site
+  --version <n>            an older version (needs the editLink)
+  --password <pw>          for a password-protected link
+  --out <path>             where to save a binary file (default artifact7-<name>; never overwrites)
+
+  --json                   print the full JSON response
 
 Env: ARTIFACT7_URL (default ${BASE})`;
 
-type Opts = Record<string, string | true>;
+type Opts = { [k: string]: string | true | string[] };
 
-const FLAGS = new Set(['name', 'type', 'edit', 'lifetime', 'max-opens', 'password', 'base-version', 'version', 'out']);
-const ALIASES: Record<string, string> = { maxOpens: 'max-opens', baseVersion: 'base-version', 'max_opens': 'max-opens', 'base_version': 'base-version' };
+const SINGLE = new Set(['name', 'type', 'edit', 'lifetime', 'max-opens', 'password', 'version', 'out', 'file', 'find', 'prefix']);
+const MULTI = new Set(['replace', 'with', 'set', 'unset', 'resolve']);
+const ALIASES: Record<string, string> = { maxOpens: 'max-opens', max_opens: 'max-opens' };
 
 function parse(argv: string[]): { pos: string[]; opts: Opts } {
   const pos: string[] = [];
@@ -40,13 +53,13 @@ function parse(argv: string[]): { pos: string[]; opts: Opts } {
     else if (a === '--json') opts.json = true;
     else if (a.startsWith('--')) {
       const [raw, inline] = a.slice(2).split(/=(.*)/s, 2);
-      // Same names as the API work too (--maxOpens). An unknown flag is an error: dropping
-      // --max-open silently would publish a "burn after one open" secret with unlimited opens.
-      const k = FLAGS.has(raw!) ? raw! : ALIASES[raw!];
+      // An unknown flag is an error: dropping --max-open silently would publish a view-once secret with unlimited opens.
+      const k = SINGLE.has(raw!) || MULTI.has(raw!) ? raw! : ALIASES[raw!];
       if (!k) die(`unknown option --${raw}. Run artifact7 --help.`);
       const v = inline ?? argv[++i];
       if (v === undefined) die(`--${raw} needs a value`);
-      opts[k] = v;
+      if (MULTI.has(k)) ((opts[k] as string[] | undefined) ?? (opts[k] = [])).push(v);
+      else opts[k] = v;
     } else pos.push(a);
   }
   return { pos, opts };
@@ -59,6 +72,7 @@ function die(msg: string): never {
 
 /** A link, or a bare artifact id (10 characters) that is not a file here. */
 const isLink = (s: string) => /^https?:\/\//.test(s) || (/^[a-z2-9]{10}$/.test(s) && !existsSync(s));
+const isEditLink = (s: string) => /^https?:\/\/[^?]+\?(.*&)?edit=/.test(s);
 
 async function stdin(): Promise<Uint8Array> {
   const chunks: Buffer[] = [];
@@ -66,11 +80,162 @@ async function stdin(): Promise<Uint8Array> {
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-async function call(path: string, init: RequestInit) {
+async function call(path: string, init: RequestInit): Promise<Record<string, any>> {
   const res = await fetch(`${BASE}${path}`, init);
   const data = (await res.json().catch(() => ({ error: `HTTP ${res.status}` }))) as Record<string, any>;
   if (!res.ok) die(String(data.error ?? `HTTP ${res.status}`));
   return data;
+}
+const postJson = (path: string, body: unknown) => call(path, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+
+/** Notes come from anyone with the link: strip terminal control codes. */
+const clean = (t: unknown) => String(t ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+
+function printNotes(notes: any[] | undefined) {
+  if (!notes?.length) return;
+  process.stderr.write(`\n--- ${notes.length} open note(s); close with --resolve <id>[=<reply>] ---\n`);
+  for (const n of notes) {
+    const on = n.on ? ` on "${clean(n.on).replace(/\s+/g, ' ').slice(0, 120)}"` : '';
+    process.stderr.write(`${n.id} ${clean(n.by) || 'Someone'}${on}${n.file ? ` (${clean(n.file)})` : ''}: ${clean(n.text)}\n`);
+  }
+}
+
+async function readCmd(link: string, opts: Opts, str: (k: string) => string | undefined) {
+  const body: Record<string, unknown> = { link };
+  for (const k of ['password', 'find', 'prefix', 'file'] as const) if (str(k) !== undefined) body[k] = str(k);
+  if (str('version')) body.version = Number(str('version'));
+  if (body.find === undefined && body.prefix === undefined) body.content = true;
+  const r = await postJson('/api/read', body);
+  if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
+  if (r.matches !== undefined) {
+    if (typeof r.matches === 'string') process.stdout.write(r.matches + '\n');
+    else for (const m of r.matches) process.stdout.write(`--- line ${m.line}\n${m.text}\n`);
+  }
+  if (r.store) process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(r.store.entries).map(([k, e]: [string, any]) => [k, e.v])), null, 2) + '\n');
+  if (typeof r.content === 'string') process.stdout.write(r.content);
+  else if (r.download) {
+    // The publisher picks the name, so never trust it as a path and never overwrite.
+    const fileName = String(r.file ?? str('file') ?? r.name);
+    const safe = fileName.replace(/^.*[\\/]/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '') || 'file';
+    const out = str('out') ?? `artifact7-${safe}`;
+    const res = await fetch(r.download);
+    if (!res.ok) die(`download failed: HTTP ${res.status}`);
+    await writeFile(out, new Uint8Array(await res.arrayBuffer()), { flag: 'wx' }).catch((e: NodeJS.ErrnoException) =>
+      die(e.code === 'EEXIST' ? `${out} already exists; pass --out <path>` : e.message),
+    );
+    process.stderr.write(`saved ${out}\n`);
+  } else if (r.note) process.stderr.write(`${r.note}\n`);
+  printNotes(r.notes);
+}
+
+// ---------- folders ----------
+
+const SKIP = new Set(['.git', 'node_modules', '.DS_Store']);
+/** Files this small go inline in the publish request; the rest upload to their own URLs. */
+const INLINE_MAX = 256 * 1024;
+const INLINE_TOTAL = 8 * 1024 * 1024;
+
+async function walk(dir: string, root = dir, out: string[] = []): Promise<string[]> {
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    if (SKIP.has(e.name)) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) await walk(p, root, out);
+    else if (e.isFile()) out.push(p);
+  }
+  return out;
+}
+
+function hashFile(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const h = createHash('sha256');
+    createReadStream(path).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex'))).on('error', reject);
+  });
+}
+
+async function readRange(path: string, offset: number, length: number): Promise<Uint8Array> {
+  const chunks: Buffer[] = [];
+  for await (const c of createReadStream(path, { start: offset, end: offset + length - 1 })) chunks.push(c as Buffer);
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+async function put(url: string, body: Uint8Array) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, { method: 'PUT', body });
+    if (res.ok || res.status === 409) return; // 409: already uploaded by an earlier try
+    const err = ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`;
+    if (res.status < 500 || attempt >= 2) die(`upload failed: ${err}`);
+  }
+}
+
+async function publishFolder(dir: string, params: Record<string, unknown>) {
+  const paths = await walk(dir);
+  if (!paths.length) die(`${dir} has no files`);
+  let inlineBytes = 0;
+  const files: Record<string, unknown>[] = [];
+  const local = new Map<string, string>();
+  for (const p of paths) {
+    const path = relative(dir, p).split(sep).join('/');
+    local.set(path, p);
+    const size = statSync(p).size;
+    if (size <= INLINE_MAX && inlineBytes + size <= INLINE_TOTAL) {
+      inlineBytes += size;
+      files.push({ path, content: (await readFile(p)).toString('base64'), encoding: 'base64' });
+    } else files.push({ path, size, sha256: await hashFile(p) });
+  }
+  const r = await postJson('/api/publish', { ...params, files });
+  if (!r.uploads?.length) return r;
+  let done = 0;
+  const jobs: (() => Promise<void>)[] = [];
+  for (const u of r.uploads) {
+    const p = local.get(u.path)!;
+    if (u.url) jobs.push(async () => put(u.url, new Uint8Array(await readFile(p))));
+    else for (const part of u.parts) jobs.push(async () => put(part.url, await readRange(p, part.offset, part.length)));
+  }
+  const total = jobs.length;
+  // A few at a time; big parts are 50 MB each.
+  await Promise.all(
+    Array.from({ length: Math.min(4, total) }, async () => {
+      for (let job = jobs.shift(); job; job = jobs.shift()) {
+        await job();
+        process.stderr.write(`\ruploaded ${++done}/${total}`);
+      }
+    }),
+  );
+  process.stderr.write('\n');
+  return postJson('/api/publish', { edit: r.editLink ?? params.edit, finalize: r.pending });
+}
+
+// ---------- main ----------
+
+function storeWrites(opts: Opts): Record<string, unknown> | undefined {
+  const set: Record<string, unknown> = {};
+  for (const kv of (opts.set as string[] | undefined) ?? []) {
+    const at = kv.indexOf('=');
+    if (at < 1) die(`--set needs key=value (got ${kv})`);
+    const raw = kv.slice(at + 1);
+    let v: unknown = raw;
+    try {
+      v = JSON.parse(raw);
+    } catch {}
+    set[kv.slice(0, at)] = v;
+  }
+  for (const k of (opts.unset as string[] | undefined) ?? []) set[k] = null;
+  return Object.keys(set).length ? set : undefined;
+}
+
+function summary(r: Record<string, any>): string {
+  if (r.deleted) return 'deleted';
+  const facts =
+    `v${r.version} · ${r.type} · ${r.files > 1 ? `${r.files} files, ` : ''}${r.size} bytes` +
+    (r.expiresAt ? ` · expires ${r.expiresAt}` : '') +
+    (r.opensLeft !== null && r.opensLeft !== undefined ? ` · ${r.opensLeft === 1 ? 'view once' : r.opensLeft <= 0 ? 'no views left' : `${r.opensLeft} views left`}` : '') +
+    (r.hasPassword ? ' · password' : '');
+  const lines = [r.link];
+  if (r.editLink) lines.push(`edit: ${r.editLink}`);
+  lines.push(facts);
+  if (r.set) lines.push(`store rev ${r.set.rev}`);
+  if (r.resolved?.length) lines.push(`closed notes: ${r.resolved.join(', ')}`);
+  return lines.join('\n');
 }
 
 async function main() {
@@ -80,67 +245,54 @@ async function main() {
     process.exit(opts.help ? 0 : 1);
   }
   const str = (k: string) => (typeof opts[k] === 'string' ? (opts[k] as string) : undefined);
-  const target = pos[0];
+  let target = pos[0];
+  let edit = str('edit');
 
+  const set = storeWrites(opts);
+  const replaces = (opts.replace as string[] | undefined) ?? [];
+  const withs = (opts.with as string[] | undefined) ?? [];
+  if (replaces.length !== withs.length) die('each --replace needs a --with');
+  const resolve = (opts.resolve as string[] | undefined)?.reduce<Record<string, string>>((o, r) => {
+    const at = r.indexOf('=');
+    o[at < 0 ? r : r.slice(0, at)] = at < 0 ? '' : r.slice(at + 1);
+    return o;
+  }, {});
+  const changes = set || replaces.length || resolve || ['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
+
+  // A link alone reads; a link with changes writes (the editLink for everything, the share link for store keys).
   if (target && isLink(target)) {
-    const body: Record<string, unknown> = { link: target };
-    if (str('password') !== undefined) body.password = str('password');
-    if (str('version')) body.version = Number(str('version'));
-    const r = await call('/api/read', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
-    if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
-    const printComments = () => {
-      if (!r.comments?.length) return;
-      process.stderr.write(`\n--- ${r.comments.length} comment(s) ---\n`);
-      // Comments come from anyone with the link: strip terminal control codes.
-      const clean = (t: string) => String(t).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
-      for (const c of r.comments) {
-        const quote = c.quote ? ` on "${clean(c.quote.replace(/\s+/g, ' ')).slice(0, 120)}"` : '';
-        process.stderr.write(`[v${c.version}] ${clean(c.author) || 'Anonymous'}${quote}: ${clean(c.text)}\n`);
-      }
-    };
-    if (typeof r.content === 'string') {
-      process.stdout.write(r.content);
-      printComments();
-      return;
-    }
-    // The publisher picks the name, so never trust it as a path and never overwrite.
-    const safe = String(r.name).replace(/^.*[\\/]/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '') || 'file';
-    const out = str('out') ?? `artifact7-${safe}`;
-    const res = await fetch(r.url);
-    if (!res.ok) die(`download failed: HTTP ${res.status}`);
-    await writeFile(out, new Uint8Array(await res.arrayBuffer()), { flag: 'wx' }).catch((e: NodeJS.ErrnoException) =>
-      die(e.code === 'EEXIST' ? `${out} already exists; pass --out <path>` : e.message),
-    );
-    process.stderr.write(`saved ${out} (${r.type}, ${r.size} bytes)\n`);
-    printComments();
-    return;
+    if (!changes) return readCmd(target, opts, str);
+    if (isEditLink(target)) edit = target;
+    else if (!set || replaces.length || resolve) die('changes need the editLink (only --set works with the share link)');
+    target = undefined;
   }
 
-  let content: Uint8Array | undefined;
-  let name = str('name');
-  if (target === '-') content = await stdin();
-  else if (target) {
-    content = new Uint8Array(await readFile(target).catch(() => die(`cannot read ${target}`)));
-    name ??= basename(target);
-  }
-  const q = new URLSearchParams();
-  const map: Record<string, string> = { name: 'name', edit: 'edit', lifetime: 'lifetime', 'max-opens': 'maxOpens', password: 'password', 'base-version': 'baseVersion', type: 'type' };
-  for (const [flag, param] of Object.entries(map)) {
-    const v = flag === 'name' ? name : str(flag);
-    if (v !== undefined) q.set(param, v);
-  }
-  const r = await call(`/api/publish?${q}`, { method: 'POST', body: content ?? null });
+  const params: Record<string, unknown> = {};
+  if (edit) params.edit = edit;
+  else if (!target && pos[0]) params.link = pos[0];
+  const settings: Record<string, string> = { name: 'name', type: 'type', file: 'file', lifetime: 'lifetime', 'max-opens': 'maxOpens', password: 'password' };
+  for (const [flag, p] of Object.entries(settings)) if (str(flag) !== undefined) params[p] = str(flag);
+  if (set) params.set = set;
+  if (resolve) params.resolve = resolve;
+  if (replaces.length) params.replace = replaces.map((find, i) => ({ find, with: withs[i] }));
+
+  let r: Record<string, any>;
+  if (target && target !== '-' && existsSync(target) && statSync(target).isDirectory()) {
+    params.name ??= basename(target.replace(/[\\/]+$/, ''));
+    r = await publishFolder(target, params);
+  } else if (target) {
+    const content = target === '-' ? await stdin() : new Uint8Array(await readFile(target).catch(() => die(`cannot read ${target}`)));
+    if (target !== '-' && !params.file) params.name ??= basename(target);
+    if (content.byteLength > 95 * 1024 * 1024) die('files over 95 MB: put it in a folder and publish the folder');
+    if (params.set || params.resolve || params.replace) r = await postJson('/api/publish', { ...params, content: Buffer.from(content).toString('base64'), encoding: 'base64' });
+    else {
+      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      r = await call(`/api/publish?${q}`, { method: 'POST', body: content, headers: { 'content-type': 'application/octet-stream' } });
+    }
+  } else r = await postJson('/api/publish', params);
+
   if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
-  if (r.deleted) return void process.stdout.write('deleted\n');
-  const lines = [
-    r.link,
-    `edit: ${r.editLink}`,
-    `v${r.version} · ${r.type} · ${r.size} bytes` +
-      (r.expiresAt ? ` · expires ${r.expiresAt}` : '') +
-      (r.opensLeft !== null ? ` · ${r.opensLeft === 1 ? 'view once' : r.opensLeft <= 0 ? 'opened (no views left)' : `${r.opensLeft} views left`}` : '') +
-      (r.hasPassword ? ' · password' : ''),
-  ];
-  process.stdout.write(lines.join('\n') + '\n');
+  process.stdout.write(summary(r) + '\n');
 }
 
 main().catch((e) => die(e instanceof Error ? e.message : String(e)));
