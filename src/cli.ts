@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
+import { runSetup } from './setup';
 
 const BASE = (process.env.ARTIFACT7_URL ?? 'https://artifact7.dev').replace(/\/$/, '');
 
@@ -14,6 +15,8 @@ const USAGE = `artifact7: publish any file or folder and get a link.
   artifact7 <file|folder> --edit <editLink>  update it, same link
   artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve or a setting
   artifact7 <link> [read options]        read an artifact (text to stdout, binary to a file, notes to stderr)
+  artifact7 setup [--mcp]                teach the coding agents on this machine to use artifact7 (remove: undo)
+                                         (a file named setup or remove: publish it as ./setup)
 
 Publish options:
   --name <name>            file name (decides how it renders); default: the file's name
@@ -75,7 +78,7 @@ function die(msg: string): never {
 const isLink = (s: string) => /^https?:\/\//.test(s) || (/^[a-z2-9]{10}$/.test(s) && !existsSync(s));
 const isEditLink = (s: string) => /^https?:\/\/[^?]+\?(.*&)?edit=/.test(s);
 
-async function stdin(): Promise<Uint8Array> {
+async function stdin(): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
   return new Uint8Array(Buffer.concat(chunks));
@@ -162,13 +165,13 @@ function hashFile(path: string): Promise<string> {
   });
 }
 
-async function readRange(path: string, offset: number, length: number): Promise<Uint8Array> {
+async function readRange(path: string, offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Buffer[] = [];
   for await (const c of createReadStream(path, { start: offset, end: offset + length - 1 })) chunks.push(c as Buffer);
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-async function put(url: string, body: Uint8Array) {
+async function put(url: string, body: Uint8Array<ArrayBuffer>) {
   for (let attempt = 0; ; attempt++) {
     let err: string;
     try {
@@ -265,6 +268,10 @@ function summary(r: Record<string, any>): string {
 }
 
 async function main() {
+  const [command, ...rest] = process.argv.slice(2);
+  // Always the command, even with a file or folder of that name here (publishing it by mistake would make it public):
+  // `artifact7 ./setup` publishes that one.
+  if (command === 'setup' || command === 'remove') process.exit(await runSetup(command, rest, BASE));
   const { pos, opts } = parse(process.argv.slice(2));
   if (opts.help || (pos.length === 0 && !opts.edit)) {
     process.stdout.write(USAGE + '\n');

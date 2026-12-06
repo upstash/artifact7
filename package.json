@@ -9,8 +9,17 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "build": "bun build src/cli.ts --target node --outfile dist/cli.js && chmod 755 dist/cli.js",
-    "prepack": "bun run build"
+    "sync-skill": "bun scripts/sync-skill.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun run build && bun test test/",
+    "prepack": "bun run sync-skill && bun run build"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/upstash/artifact7.git", "directory": "cli" },
-  "keywords": ["artifacts", "mcp", "agents", "share", "upstash"]
+  "devDependencies": {
+    "@types/bun": "latest",
+    "jsonc-parser": "^3.3.1",
+    "typescript": "5"
+  },
+  "homepage": "https://artifact7.dev",
+  "repository": { "type": "git", "url": "git+https://github.com/upstash/artifact7.git" },
+  "keywords": ["artifacts", "mcp", "agents", "share", "skill", "upstash"]
 }
