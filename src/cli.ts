@@ -74,8 +74,8 @@ function die(msg: string): never {
   process.exit(1);
 }
 
-/** A link, or a bare artifact id (10 characters) that is not a file here. */
-const isLink = (s: string) => /^https?:\/\//.test(s) || (/^[a-z2-9]{10}$/.test(s) && !existsSync(s));
+/** A link, or a bare artifact id (`4v26wsjtfk` or `pomodoro-timer-x7k2m9`) that is not a file here. */
+const isLink = (s: string) => /^https?:\/\//.test(s) || (/^(?:[a-z2-9]{10}|(?=.{8,40}$)[a-z0-9]+(?:-[a-z0-9]+)*-[a-z2-9]{6})$/.test(s) && !existsSync(s));
 const isEditLink = (s: string) => /^https?:\/\/[^?]+\?(.*&)?edit=/.test(s);
 
 async function stdin(): Promise<Uint8Array<ArrayBuffer>> {
