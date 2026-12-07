@@ -112,10 +112,14 @@ async function readCmd(link: string, opts: Opts, str: (k: string) => string | un
   if (str('version')) body.version = Number(str('version'));
   if (body.find === undefined && body.prefix === undefined) body.content = true;
   const r = await postJson('/api/read', body);
-  // Big stores come in pages: follow them so --prefix prints every key.
-  for (let after = r.store?.next; after; ) {
+  // Big stores come in pages: follow them so --prefix prints every key. On a view-limited share link each page spends a
+  // view, so only the first page is read there.
+  const limited = r.opensLeft !== undefined && r.opensLeft !== null && !/[?&]edit=/.test(link);
+  if (limited && r.store?.next) process.stderr.write('Only the first page of the shared data: each further page would spend a view.\n');
+  for (let after = limited ? undefined : r.store?.next; after; ) {
     const more = await postJson('/api/read', { ...body, after });
-    r.store = { ...more.store, entries: { ...r.store.entries, ...more.store?.entries } };
+    // The first page's rev is the snapshot's.
+    r.store = { ...more.store, rev: r.store.rev, entries: { ...r.store.entries, ...more.store?.entries } };
     after = more.store?.next && more.store.next !== after ? more.store.next : undefined;
   }
   if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
