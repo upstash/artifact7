@@ -354,8 +354,14 @@ function tomlSection(file: string, raw: string): { start: number; end: number; u
       break;
     }
   }
-  // Comments and blank lines right above the next table belong to it, not to us.
-  if (end < raw.length) end = bodyStart + raw.slice(bodyStart, end).replace(/(?:^[\t ]*(?:#[^\r\n]*)?\r?\n)+$/m, '').length;
+  // Comments and blank lines at the end of our table belong to what follows: the next table, or notes the user
+  // added at the end of the file after setup appended us.
+  const lines = raw.slice(bodyStart, end).split(/(?<=\n)/);
+  while (lines.length > 1 && /^[\t ]*(?:#.*)?\r?\n?$/.test(lines[lines.length - 1]!)) lines.pop();
+  end = bodyStart + lines.join('').length;
+  // A subtable of ours written elsewhere in the file would be left behind on remove, and break Codex.
+  if (new RegExp(`^[\\t ]*\\[\\[?[\\t ]*${TOML_TABLE}[\\t ]*\\.`, 'm').test(raw.slice(0, header.index) + '\n' + raw.slice(end)))
+    throw new SetupError(`${tilde(file)} splits the ${NAME} server over several places; left as is`);
   const body = raw.slice(bodyStart, end);
   if (body.includes('"""') || body.includes("'".repeat(3))) throw new SetupError(`${tilde(file)}: the ${NAME} server has multiline strings; left as is`);
   const u = TOML_URL.exec(body);
@@ -431,7 +437,10 @@ async function installRule(rule: Rule): Promise<string> {
     first = f;
     break;
   }
-  const file = (await findRule(rule)) ?? first ?? rule.file();
+  const file = first ?? rule.file();
+  // The section sits in a file the agent no longer reads (an AGENTS.override.md appeared): move it.
+  const stale = await findRule(rule);
+  if (stale !== undefined && stale !== file) await removeSection(stale);
   const old = (await readIfExists(file)) ?? '';
   const section = `${MARK}\n${RULE}${MARK}`;
   const text = SECTION.test(old)
@@ -449,14 +458,28 @@ async function removeRule(rule: Rule): Promise<string | undefined> {
     return file;
   }
   const file = await findRule(rule);
-  if (!file) return undefined;
-  const old = (await readIfExists(file))!;
+  return file && (await removeSection(file)) ? file : undefined;
+}
+
+/** Takes our section out of a context file, deleting the file if nothing else was in it. */
+async function removeSection(file: string): Promise<boolean> {
+  const old = (await readIfExists(file)) ?? '';
   const m = SECTION.exec(old);
-  if (!m) return undefined;
+  if (!m) return false;
   const text = cut(old, m.index, m.index + m[0].length);
   if (text) await writeConfig(file, text);
   else await rm(file);
-  return file;
+  return true;
+}
+
+/** Whether setup has been run for this agent: its rule or our MCP server is there (installed is not enough). */
+async function isSetUp(agent: Agent, mcpUrl: string): Promise<boolean> {
+  const r = agent.rule;
+  if (r.kind === 'file' ? (await readIfExists(r.file()).catch(() => undefined))?.includes(MARK) : await findRule(r).catch(() => undefined)) return true;
+  const files = agent.mcp.kind === 'toml' ? [agent.mcp.file()] : agent.mcp.files();
+  for (const f of files) if ((await readIfExists(f).catch(() => undefined))?.includes(mcpUrl)) return true;
+  // Our skill in a folder only this agent reads (setups older than the rule wrote only the skill).
+  return agent.skills() !== sharedSkills() && existsSync(join(agent.skills(), NAME, 'SKILL.md'));
 }
 
 // ---------- usage count ----------
@@ -526,7 +549,10 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
 
   const named = AGENTS.filter((a) => flags.has(a.flag) || Object.entries(GROUPS).some(([g, list]) => flags.has(g) && list.includes(a.flag)));
   const found = (a: Agent) => a.detect().some((p) => existsSync(p));
-  const agents = named.length ? named : AGENTS.filter((a) => !a.hidden && found(a));
+  // A hidden agent (VS Code Insiders) is never found for setup; remove finds it once it has been set up.
+  const agents: Agent[] = [];
+  if (named.length) agents.push(...named);
+  else for (const a of AGENTS) if (found(a) && (!a.hidden || (command === 'remove' && (await isSetUp(a, `${base}/mcp`))))) agents.push(a);
   if (!agents.length) {
     process.stderr.write(
       `artifact7: found no supported agent (${AGENTS.filter((a) => !a.hidden).map((a) => a.name).join(', ')}).\n` +
@@ -543,8 +569,9 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
   if (command === 'remove') {
     if (interactive && !(await ask(`Remove artifact7 from ${list}?`, true))) return 1;
     const doneSkills = new Set<string>();
-    // A hidden agent (VS Code Insiders) is found only once setup has been run for it: its rule is there.
-    const keptAgents = AGENTS.filter((a) => !agents.includes(a) && found(a) && (!a.hidden || existsSync(a.rule.file())));
+    // Agents that keep the shared skill: set up and not being removed. Installed alone is not enough.
+    const keptAgents: Agent[] = [];
+    for (const a of AGENTS) if (!agents.includes(a) && found(a) && (await isSetUp(a, `${base}/mcp`))) keptAgents.push(a);
     const doneRules = new Set<string>();
     for (const agent of agents) {
       const removed: string[] = [];

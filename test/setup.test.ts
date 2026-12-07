@@ -281,6 +281,7 @@ test('a linked shared skills folder stays while another agent reads it', async (
   put('dotfiles/artifact7/SKILL.md', '---\nname: artifact7\n---\n');
   mkdirSync(file('.agents/skills'), { recursive: true });
   symlinkSync(file('dotfiles/artifact7'), file('.agents/skills/artifact7'));
+  expect((await run('setup', '--opencode', '--mcp', '-y')).code).toBe(0); // OpenCode is set up, so it keeps the skill
   const r = await run('remove', '--codex', '-y');
   expect(r.out).toContain('skill kept for OpenCode');
   expect(lstatSync(file('.agents/skills/artifact7')).isSymbolicLink()).toBe(true);
@@ -365,7 +366,7 @@ test('review fixes: Insiders only blocks removal once set up; comments above the
   expect((await run('remove', '-y')).code).toBe(0);
   expect(existsSync(file('.agents/skills/artifact7'))).toBe(false);
   expect((await run('setup', '--codex', '--vscode-insiders', '-y')).code).toBe(0);
-  expect((await run('remove', '-y')).out).toContain('skill kept for VS Code Insiders');
+  expect((await run('remove', '--codex', '-y')).out).toContain('skill kept for VS Code Insiders');
 
   const tail = '# Linear, token in env\n[mcp_servers.linear]\nurl = "https://l"\n';
   put('.codex/config.toml', `model = "x"\n\n[mcp_servers.artifact7]\nurl = "${base}/mcp"\n\n${tail}`);
@@ -394,4 +395,37 @@ test('review fixes: a blank AGENTS.override.md is skipped; Antigravity alone tak
   expect((await run('setup', '--antigravity', '-y')).code).toBe(0);
   expect((await run('remove', '--antigravity', '-y')).code).toBe(0);
   expect(existsSync(file('.gemini/GEMINI.md'))).toBe(false);
+});
+
+test('round 2: hand-edited Codex table, notes at the end, installed-but-not-set-up agents, Insiders remove, moved override', async () => {
+  const notes = '# Linear, my notes\n[mcp_servers.linear]\nurl = "https://l"\n';
+  put('.codex/config.toml', `model = "x"\n\n[mcp_servers.artifact7]\n\nurl = "${base}/mcp"\n# off for now\n\nenabled = false\n\n\n${notes}`);
+  expect((await run('remove', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/config.toml')).toBe(`model = "x"\n\n${notes}`);
+  put('.codex/config.toml', 'model = "x"\n');
+  expect((await run('setup', '--codex', '--mcp', '-y')).code).toBe(0);
+  put('.codex/config.toml', read('.codex/config.toml') + '\n# parked:\n# [mcp_servers.linear]\n');
+  expect((await run('remove', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/config.toml')).toBe('model = "x"\n\n# parked:\n# [mcp_servers.linear]\n');
+  put('.codex/config.toml', `[mcp_servers.artifact7.http_headers]\nx = "y"\n\n[mcp_servers.artifact7]\nurl = "${base}/mcp"\n`);
+  expect((await run('remove', '--codex', '-y')).err).toContain('several places');
+
+  rmSync(file('.codex'), { recursive: true });
+  mkdirSync(file('.codex'));
+  mkdirSync(file('.config/opencode'), { recursive: true }); // installed, never set up
+  expect((await run('setup', '--t3', '-y')).code).toBe(0);
+  expect((await run('remove', '--t3', '-y')).out).not.toContain('kept');
+  expect(existsSync(file('.agents/skills/artifact7'))).toBe(false);
+
+  mkdirSync(file('.config/Code - Insiders/User'), { recursive: true });
+  expect((await run('setup', '--vscode-insiders', '--mcp', '-y')).code).toBe(0);
+  expect((await run('remove', '-y')).out).toContain('VS Code Insiders');
+  expect(existsSync(file('.config/Code - Insiders/User/prompts/artifact7.instructions.md'))).toBe(false);
+  expect(JSON.parse(read('.config/Code - Insiders/User/mcp.json'))).toEqual({ servers: {} });
+
+  expect((await run('setup', '--codex', '-y')).code).toBe(0);
+  put('.codex/AGENTS.override.md', 'override\n');
+  expect((await run('setup', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/AGENTS.override.md')).toContain('## Artifact7');
+  expect(existsSync(file('.codex/AGENTS.md'))).toBe(false);
 });
