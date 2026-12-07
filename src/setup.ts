@@ -332,7 +332,7 @@ const eolOf = (t: string) => (t.includes('\r\n') ? '\r\n' : '\n');
 // Our name exactly: not artifact7-local or artifact7_dev.
 const TOML_TABLE = `(?:mcp_servers|"mcp_servers"|'mcp_servers')[\\t ]*\\.[\\t ]*(?:${NAME}(?![\\w-])|"${NAME}"|'${NAME}')`;
 const TOML_HEADER = new RegExp(`^[\\uFEFF\\t ]*\\[[\\t ]*${TOML_TABLE}[\\t ]*\\][\\t ]*(?:#.*)?\\r?$`, 'm');
-const TOML_SUBTABLE = new RegExp(`^[\\t ]*\\[\\[?[\\t ]*${TOML_TABLE}[\\t ]*\\.`);
+const TOML_SUBTABLE = new RegExp(`^[\\t ]*\\[\\[?[\\t ]*${TOML_TABLE}[\\t ]*\\.`, 'm');
 const TOML_URL = /^[\t ]*(?:url|"url"|'url')[\t ]*=[\t ]*(?:"([^"\\\r\n]*)"|'([^'\r\n]*)')/m;
 
 /** Our server's table: where it starts and ends (with its subtables) and its url. */
@@ -365,7 +365,7 @@ function tomlSection(file: string, raw: string): { start: number; end: number; u
   while (lines.length > 1 && /^[\t ]*(?:#.*)?\r?\n?$/.test(lines[lines.length - 1]!)) lines.pop();
   end = bodyStart + lines.join('').length;
   // A subtable of ours written elsewhere in the file would be left behind on remove, and break Codex.
-  if (new RegExp(`^[\\t ]*\\[\\[?[\\t ]*${TOML_TABLE}[\\t ]*\\.`, 'm').test(raw.slice(0, header.index) + '\n' + raw.slice(end)))
+  if (TOML_SUBTABLE.test(raw.slice(0, header.index) + '\n' + raw.slice(end)))
     throw new SetupError(`${tilde(file)} splits the ${NAME} server over several places; left as is`);
   const body = raw.slice(bodyStart, end);
   if (body.includes('"""') || body.includes("'".repeat(3))) throw new SetupError(`${tilde(file)}: the ${NAME} server has multiline strings; left as is`);
@@ -445,12 +445,20 @@ async function installRule(rule: Rule): Promise<string> {
     }
   }
   const file = first ?? rule.file();
-  if (first === undefined && rule.unlessFile && (await readIfExists(rule.unlessFile()))?.trim())
-    return `skipped (a new ${tilde(file)} would hide ${tilde(rule.unlessFile())})`;
+  if (rule.unlessFile && (await readIfExists(rule.unlessFile()))?.trim()) {
+    // Ours missing, or holding nothing but our section (made before the other file appeared): it would hide that file.
+    const own = first === undefined ? '' : await readIfExists(file);
+    const m = own ? SECTION.exec(own) : null;
+    if (first === undefined || (own && m && !cut(own, m.index, m.index + m[0].length))) {
+      if (first !== undefined) await removeSection(file);
+      return `skipped (${tilde(file)} would hide ${tilde(rule.unlessFile())})`;
+    }
+  }
   // The section sits in a file the agent no longer reads (an AGENTS.override.md appeared): move it.
   const stale = await findRule(rule);
   if (stale !== undefined && stale !== file) await removeSection(stale);
   const old = (await readIfExists(file)) ?? '';
+  checkMarks(file, old);
   const section = `${MARK}\n${RULE}${MARK}`;
   const text = SECTION.test(old)
     ? old.replace(SECTION, (_m, eol: string) => section.replace(/\n/g, eol))
@@ -466,13 +474,22 @@ async function removeRule(rule: Rule): Promise<string | undefined> {
     await rm(file);
     return file;
   }
-  const file = await findRule(rule);
-  return file && (await removeSection(file)) ? file : undefined;
+  // Every file the agent may read: a copy (AGENTS.md copied to AGENTS.override.md) would bring the rule back.
+  let removed: string | undefined;
+  for (const f of ruleCandidates(rule)) if (await removeSection(f)) removed ??= f;
+  return removed;
+}
+
+/** Our markers come in pairs; a lone one (the user deleted the other) leaves no safe place to cut. */
+function checkMarks(file: string, text: string) {
+  if (text.split(MARK).length % 2 === 0) throw new SetupError(`${tilde(file)} has a lone ${MARK} marker; left as is`);
 }
 
 /** Takes our section out of a context file, deleting the file if nothing else was in it. */
 async function removeSection(file: string): Promise<boolean> {
   const old = (await readIfExists(file)) ?? '';
+  if (!old.includes(MARK)) return false;
+  checkMarks(file, old);
   const m = SECTION.exec(old);
   if (!m) return false;
   const text = cut(old, m.index, m.index + m[0].length);
@@ -488,6 +505,9 @@ async function isSetUp(agent: Agent, mcpUrl: string): Promise<boolean> {
   if (r.kind === 'file' ? (await readIfExists(r.file()).catch(() => undefined))?.includes(MARK) : await findRule(r).catch(() => undefined)) return true;
   const files = agent.mcp.kind === 'toml' ? [agent.mcp.file()] : agent.mcp.files();
   for (const f of files) if ((await readIfExists(f).catch(() => undefined))?.includes(mcpUrl)) return true;
+  // A rule skipped on purpose (OpenCode reading CLAUDE.md): the shared skill is all it has, so count it.
+  if (r.kind === 'append' && r.unlessFile && !existsSync(r.file()) && (await readIfExists(r.unlessFile()).catch(() => undefined))?.trim() && existsSync(join(agent.skills(), NAME, 'SKILL.md')))
+    return true;
   // Our skill in a folder only this agent reads (setups older than the rule wrote only the skill).
   return agent.skills() !== sharedSkills() && existsSync(join(agent.skills(), NAME, 'SKILL.md'));
 }
@@ -562,7 +582,9 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
   // A hidden agent (VS Code Insiders) is never found for setup; remove finds it once it has been set up.
   const agents: Agent[] = [];
   if (named.length) agents.push(...named);
-  else for (const a of AGENTS) if (found(a) && (!a.hidden || (command === 'remove' && (await isSetUp(a, `${base}/mcp`))))) agents.push(a);
+  else
+    for (const a of AGENTS)
+      if (command === 'remove' ? (found(a) && !a.hidden) || (await isSetUp(a, `${base}/mcp`)) : found(a) && !a.hidden) agents.push(a);
   if (!agents.length) {
     process.stderr.write(
       `artifact7: found no supported agent (${AGENTS.filter((a) => !a.hidden).map((a) => a.name).join(', ')}).\n` +

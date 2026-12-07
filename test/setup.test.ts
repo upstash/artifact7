@@ -359,7 +359,7 @@ test('Devin, Pi, --t3 and the hidden VS Code Insiders', async () => {
   expect(read('.claude/rules/artifact7.md')).toContain('## Artifact7');
 });
 
-test('review fixes: Insiders only blocks removal once set up; comments above the next table stay; near names and comments', async () => {
+test('Insiders blocks removal only once set up; comments above the next table stay; near names and commented-out tables', async () => {
   mkdirSync(file('.config/Code - Insiders/User'), { recursive: true });
   mkdirSync(file('.codex'));
   expect((await run('setup', '-y')).code).toBe(0);
@@ -384,7 +384,7 @@ test('review fixes: Insiders only blocks removal once set up; comments above the
   expect(r.err).toContain('inline table');
 });
 
-test('review fixes: a blank AGENTS.override.md is skipped; Antigravity alone takes its rule with it', async () => {
+test('a blank AGENTS.override.md is skipped; Antigravity alone takes its rule with it', async () => {
   put('.codex/AGENTS.override.md', '\n');
   put('.codex/AGENTS.md', 'mine\n');
   expect((await run('setup', '--codex', '-y')).code).toBe(0);
@@ -397,7 +397,7 @@ test('review fixes: a blank AGENTS.override.md is skipped; Antigravity alone tak
   expect(existsSync(file('.gemini/GEMINI.md'))).toBe(false);
 });
 
-test('round 2: hand-edited Codex table, notes at the end, installed-but-not-set-up agents, Insiders remove, moved override', async () => {
+test('hand-edited Codex table, notes at the end, installed-but-not-set-up agents, Insiders remove, moved override', async () => {
   const notes = '# Linear, my notes\n[mcp_servers.linear]\nurl = "https://l"\n';
   put('.codex/config.toml', `model = "x"\n\n[mcp_servers.artifact7]\n\nurl = "${base}/mcp"\n# off for now\n\nenabled = false\n\n\n${notes}`);
   expect((await run('remove', '--codex', '-y')).code).toBe(0);
@@ -430,7 +430,7 @@ test('round 2: hand-edited Codex table, notes at the end, installed-but-not-set-
   expect(existsSync(file('.codex/AGENTS.md'))).toBe(false);
 });
 
-test('round 3: OpenCode keeps reading CLAUDE.md, Pi takes its first file even when empty, a linked AGENTS.md stays a link', async () => {
+test('OpenCode keeps reading CLAUDE.md, Pi takes its first file even when empty, a linked AGENTS.md stays a link', async () => {
   put('.claude/CLAUDE.md', 'my global rules\n');
   const r = await run('setup', '--opencode', '-y');
   expect(r.code).toBe(0);
@@ -454,4 +454,38 @@ test('round 3: OpenCode keeps reading CLAUDE.md, Pi takes its first file even wh
 
   put('.codex/config.toml', '[profiles.x]\nmcp_servers = {}\n');
   expect((await run('setup', '--codex', '--mcp', '-y')).code).toBe(0);
+});
+
+test('OpenCode with a skipped rule keeps the shared skill; copies and lone markers; Gemini set up by name', async () => {
+  put('.claude/CLAUDE.md', 'mine\n');
+  mkdirSync(file('.codex'));
+  mkdirSync(file('.config/opencode'), { recursive: true });
+  expect((await run('setup', '-y')).code).toBe(0);
+  expect((await run('remove', '--codex', '-y')).out).toContain('skill kept for OpenCode');
+  expect(existsSync(file('.agents/skills/artifact7/SKILL.md'))).toBe(true);
+
+  // An AGENTS.md made before CLAUDE.md existed goes once CLAUDE.md appears.
+  rmSync(file('.claude/CLAUDE.md'));
+  expect((await run('setup', '--opencode', '-y')).code).toBe(0);
+  expect(existsSync(file('.config/opencode/AGENTS.md'))).toBe(true);
+  put('.claude/CLAUDE.md', 'mine\n');
+  expect((await run('setup', '--opencode', '-y')).out).toContain('rule skipped');
+  expect(existsSync(file('.config/opencode/AGENTS.md'))).toBe(false);
+
+  expect((await run('setup', '--codex', '-y')).code).toBe(0);
+  put('.codex/AGENTS.override.md', read('.codex/AGENTS.md'));
+  expect((await run('remove', '--codex', '-y')).code).toBe(0);
+  expect(existsSync(file('.codex/AGENTS.md'))).toBe(false);
+  expect(existsSync(file('.codex/AGENTS.override.md'))).toBe(false);
+
+  put('.copilot/AGENTS.md', '<!-- artifact7 -->\nedited rule\nMY OWN NOTES\n');
+  const r = await run('setup', '--copilot', '-y');
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('lone');
+  expect((await run('remove', '--copilot', '-y')).code).toBe(1);
+  expect(read('.copilot/AGENTS.md')).toBe('<!-- artifact7 -->\nedited rule\nMY OWN NOTES\n');
+
+  expect((await run('setup', '--gemini', '-y')).code).toBe(0); // no settings.json: not found by detection
+  expect((await run('remove', '-y')).out).toContain('Gemini CLI');
+  expect(existsSync(file('.gemini/skills/artifact7'))).toBe(false);
 });
