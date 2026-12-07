@@ -1,0 +1,51 @@
+name: Release
+
+# Publishing a GitHub release tagged vX.Y.Z publishes artifact7@X.Y.Z to npm with trusted publishing (OIDC, no token).
+# A prerelease goes out under the canary tag.
+
+on:
+  workflow_call:
+    inputs:
+      prerelease:
+        type: boolean
+        required: true
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Set env
+        run: echo "VERSION=${GITHUB_REF#refs/*/v}" >> $GITHUB_ENV
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Set package version
+        run: npm version "${{ env.VERSION }}" --no-git-tag-version --allow-same-version
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      # prepack syncs the bundled skill from artifact7.dev and builds dist/.
+      - name: Test
+        run: bun run test
+
+      - name: Publish
+        if: ${{ !inputs.prerelease }}
+        run: npm publish --access public --provenance
+
+      - name: Publish release candidate
+        if: ${{ inputs.prerelease }}
+        run: npm publish --access public --tag=canary --provenance
