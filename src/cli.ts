@@ -95,9 +95,11 @@ const postJson = (path: string, body: unknown) => call(path, { method: 'POST', b
 /** Notes come from anyone with the link: strip terminal control codes. */
 const clean = (t: unknown) => String(t ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
-function printNotes(notes: any[] | undefined) {
+function printNotes(notes: any[] | undefined, open?: number) {
   if (!notes?.length) return;
-  process.stderr.write(`\n--- ${notes.length} open note(s); close with --resolve <id>[=<reply>] ---\n`);
+  const total = Math.max(open ?? 0, notes.length);
+  const shown = total > notes.length ? ` (newest ${notes.length} shown)` : '';
+  process.stderr.write(`\n--- ${total} open note(s)${shown}; close with --resolve <id>[=<reply>] ---\n`);
   for (const n of notes) {
     const on = n.on ? ` on "${clean(n.on).replace(/\s+/g, ' ').slice(0, 120)}"` : '';
     process.stderr.write(`${n.id} ${clean(n.by) || 'Someone'}${on}${n.file ? ` (${clean(n.file)})` : ''}: ${clean(n.text)}\n`);
@@ -110,6 +112,12 @@ async function readCmd(link: string, opts: Opts, str: (k: string) => string | un
   if (str('version')) body.version = Number(str('version'));
   if (body.find === undefined && body.prefix === undefined) body.content = true;
   const r = await postJson('/api/read', body);
+  // Big stores come in pages: follow them so --prefix prints every key.
+  for (let after = r.store?.next; after; ) {
+    const more = await postJson('/api/read', { ...body, after });
+    r.store = { ...more.store, entries: { ...r.store.entries, ...more.store?.entries } };
+    after = more.store?.next && more.store.next !== after ? more.store.next : undefined;
+  }
   if (opts.json) return void process.stdout.write(JSON.stringify(r, null, 2) + '\n');
   if (r.matches !== undefined) {
     if (typeof r.matches === 'string') process.stdout.write(r.matches + '\n');
@@ -129,7 +137,7 @@ async function readCmd(link: string, opts: Opts, str: (k: string) => string | un
     );
     process.stderr.write(`saved ${out}\n`);
   } else if (r.note) process.stderr.write(`${r.note}\n`);
-  printNotes(r.notes);
+  printNotes(r.notes, r.openNotes);
 }
 
 // ---------- folders ----------
