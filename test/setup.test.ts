@@ -429,3 +429,29 @@ test('round 2: hand-edited Codex table, notes at the end, installed-but-not-set-
   expect(read('.codex/AGENTS.override.md')).toContain('## Artifact7');
   expect(existsSync(file('.codex/AGENTS.md'))).toBe(false);
 });
+
+test('round 3: OpenCode keeps reading CLAUDE.md, Pi takes its first file even when empty, a linked AGENTS.md stays a link', async () => {
+  put('.claude/CLAUDE.md', 'my global rules\n');
+  const r = await run('setup', '--opencode', '-y');
+  expect(r.code).toBe(0);
+  expect(r.out).toContain('rule skipped');
+  expect(existsSync(file('.config/opencode/AGENTS.md'))).toBe(false);
+
+  put('.pi/agent/AGENTS.md', '');
+  put('.pi/agent/CLAUDE.md', 'pi notes\n');
+  expect((await run('setup', '--pi', '-y')).code).toBe(0);
+  expect(read('.pi/agent/AGENTS.md')).toContain('## Artifact7');
+  expect(read('.pi/agent/CLAUDE.md')).toBe('pi notes\n');
+
+  put('dotfiles/AGENTS.md', '');
+  mkdirSync(file('.codex'), { recursive: true });
+  symlinkSync(file('dotfiles/AGENTS.md'), file('.codex/AGENTS.md'));
+  expect((await run('setup', '--codex', '-y')).code).toBe(0);
+  expect(read('dotfiles/AGENTS.md')).toContain('## Artifact7');
+  expect((await run('remove', '--codex', '-y')).code).toBe(0);
+  expect(lstatSync(file('.codex/AGENTS.md')).isSymbolicLink()).toBe(true);
+  expect(read('dotfiles/AGENTS.md')).toBe('');
+
+  put('.codex/config.toml', '[profiles.x]\nmcp_servers = {}\n');
+  expect((await run('setup', '--codex', '--mcp', '-y')).code).toBe(0);
+});

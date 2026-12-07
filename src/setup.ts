@@ -18,9 +18,13 @@ type McpTarget =
 /**
  * The always-on instruction that sits next to the skill. `file`: a file of its own (with `prefix` frontmatter where
  * the agent wants it). `append`: a marked section in the agent's context file; `order` lists the names an agent
- * that reads only one context file per folder tries, so the section goes into the one it actually reads.
+ * that reads only one context file per folder tries, so the section goes into the one it actually reads;
+ * `skipBlank` when the agent passes over an empty one (Codex does, Pi does not). `unlessFile`: the agent reads that
+ * file instead while ours is missing, so creating ours would hide it; the rule is then skipped.
  */
-type Rule = { kind: 'file'; file: () => string; prefix?: string } | { kind: 'append'; file: () => string; order?: string[] };
+type Rule =
+  | { kind: 'file'; file: () => string; prefix?: string }
+  | { kind: 'append'; file: () => string; order?: string[]; skipBlank?: boolean; unlessFile?: () => string };
 
 interface Agent {
   flag: string;
@@ -93,7 +97,7 @@ export const AGENTS: Agent[] = [
     skills: sharedSkills,
     mcp: { kind: 'toml', file: () => join(codexDir(), 'config.toml') },
     // Codex reads AGENTS.override.md instead of AGENTS.md when it exists.
-    rule: { kind: 'append', file: () => join(codexDir(), 'AGENTS.md'), order: ['AGENTS.override.md', 'AGENTS.md'] },
+    rule: { kind: 'append', file: () => join(codexDir(), 'AGENTS.md'), order: ['AGENTS.override.md', 'AGENTS.md'], skipBlank: true },
   },
   {
     flag: 'cursor',
@@ -117,7 +121,8 @@ export const AGENTS: Agent[] = [
       key: 'mcp',
       entry: (url) => ({ type: 'remote', url, enabled: true }),
     },
-    rule: { kind: 'append', file: () => join(xdgConfig(), 'opencode', 'AGENTS.md') },
+    // Without its own AGENTS.md, OpenCode reads ~/.claude/CLAUDE.md as its global rules.
+    rule: { kind: 'append', file: () => join(xdgConfig(), 'opencode', 'AGENTS.md'), unlessFile: () => join(home(), '.claude', 'CLAUDE.md') },
   },
   {
     flag: 'gemini',
@@ -340,7 +345,7 @@ function tomlSection(file: string, raw: string): { start: number; end: number; u
     if (inTable || new RegExp(`^[\\t ]*(?:\\[\\[?[\\t ]*)?${TOML_TABLE}`, 'm').test(raw))
       throw new SetupError(`${tilde(file)} names an ${NAME} server in a form setup does not edit; left as is`);
     // mcp_servers = { ... } as an inline table: a [mcp_servers.artifact7] table after it would make the file invalid.
-    if (/^[\t ]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[\t ]*=/m.test(raw))
+    if (/^[\t ]*(?:mcp_servers|"mcp_servers"|'mcp_servers')[\t ]*=/m.test(raw.split(/^[\t ]*\[/m)[0]!))
       throw new SetupError(`${tilde(file)} keeps mcp_servers as an inline table; add ${NAME} there yourself; left as is`);
     return undefined;
   }
@@ -430,14 +435,18 @@ async function installRule(rule: Rule): Promise<string> {
     if (old !== text) await writeConfig(file, text);
     return file;
   }
-  // Into the file that already has it, else the first one the agent reads, else the default name.
-  // An empty file does not count: Codex skips a blank AGENTS.override.md and reads AGENTS.md.
+  // The first file the agent reads, else the default name.
   let first: string | undefined;
-  for (const f of ruleCandidates(rule)) if ((await readIfExists(f))?.trim()) {
-    first = f;
-    break;
+  for (const f of ruleCandidates(rule)) {
+    const text = await readIfExists(f);
+    if (text !== undefined && (!rule.skipBlank || text.trim())) {
+      first = f;
+      break;
+    }
   }
   const file = first ?? rule.file();
+  if (first === undefined && rule.unlessFile && (await readIfExists(rule.unlessFile()))?.trim())
+    return `skipped (a new ${tilde(file)} would hide ${tilde(rule.unlessFile())})`;
   // The section sits in a file the agent no longer reads (an AGENTS.override.md appeared): move it.
   const stale = await findRule(rule);
   if (stale !== undefined && stale !== file) await removeSection(stale);
@@ -467,7 +476,8 @@ async function removeSection(file: string): Promise<boolean> {
   const m = SECTION.exec(old);
   if (!m) return false;
   const text = cut(old, m.index, m.index + m[0].length);
-  if (text) await writeConfig(file, text);
+  // A file that held only our section goes, unless it is a link (dotfiles): then the file it points at is emptied.
+  if (text || (await lstat(file).catch(() => undefined))?.isSymbolicLink()) await writeConfig(file, text);
   else await rm(file);
   return true;
 }
