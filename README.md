@@ -7,12 +7,16 @@ HTML runs as a live page on its own origin, Markdown renders as a document, imag
 No install needed: tell your agent "put this on upload.artifact7.dev". To make it the default way your agents share things, set them up:
 
 ```bash
-npx artifact7 setup          # the artifact7 skill, for every coding agent found on this machine
+npx artifact7 setup          # the skill and a short always-on rule, for every coding agent found on this machine
 npx artifact7 setup --mcp    # the MCP server too
 npx artifact7 remove         # undo
 ```
 
-Supports Claude Code, Codex, Cursor, VS Code, OpenCode, Gemini CLI and GitHub Copilot CLI; name some to limit it (`--claude --codex`). For claude.ai, ChatGPT and Grok, add a custom connector with `https://artifact7.dev/mcp`.
+Supports Claude Code, Codex, Cursor, VS Code, OpenCode, Gemini CLI, GitHub Copilot CLI, Antigravity, Devin and Pi (VS Code Insiders when named: `--vscode-insiders`). Name some to limit it (`--claude --codex`); `--t3` sets up Claude Code and Codex for T3 Code. For claude.ai, ChatGPT and Grok, add a custom connector with `https://artifact7.dev/mcp`.
+
+The rule goes where each agent reads instructions every session (`~/.claude/rules/artifact7.md`, a marked section in `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` and the like); `remove` takes out only that section.
+
+Setup and remove send one anonymous count (which agents, MCP or not) to artifact7.dev. Set `ARTIFACT7_TELEMETRY_DISABLED=1` or `DO_NOT_TRACK=1` to turn it off.
 
 ## CLI
 

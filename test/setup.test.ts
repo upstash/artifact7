@@ -7,8 +7,6 @@ import { join } from 'node:path';
 const CLI = join(import.meta.dir, '..', 'dist', 'cli.js');
 const LIVE_SKILL = '---\nname: artifact7\ndescription: live copy\n---\n\nlive\n';
 let serveSkill = true;
-// Codex edits its own config through the codex command; tests that add a Codex server need it installed.
-const hasCodex = !!Bun.which('codex');
 const server = Bun.serve({
   port: 0,
   fetch: (req) => (new URL(req.url).pathname === '/skill.md' && serveSkill ? new Response(LIVE_SKILL) : new Response('no', { status: 404 })),
@@ -47,9 +45,11 @@ test('installs the skill only into agents found on the machine', async () => {
   expect(existsSync(file('.cursor'))).toBe(false);
   expect(existsSync(file('.claude.json'))).toBe(false); // no MCP without --mcp
   expect(existsSync(file('.codex/config.toml'))).toBe(false);
+  expect(read('.claude/rules/artifact7.md')).toStartWith('<!-- artifact7 -->\n## Artifact7\n');
+  expect(read('.codex/AGENTS.md')).toMatch(/^<!-- artifact7 -->\n## Artifact7\n[\s\S]*\n<!-- artifact7 -->\n$/);
 });
 
-test.skipIf(!hasCodex)('--mcp adds the server and keeps everything else in the configs', async () => {
+test('--mcp adds the server and keeps everything else in the configs', async () => {
   mkdirSync(file('.codex'));
   put('.claude.json', JSON.stringify({ numStartups: 3, mcpServers: { other: { type: 'http', url: 'https://x' } } }, null, 2));
   put('.codex/config.toml', 'model = "gpt"\n\n[mcp_servers.other]\nurl = "https://x"  # keep me\n');
@@ -71,7 +71,7 @@ test.skipIf(!hasCodex)('--mcp adds the server and keeps everything else in the c
   expect(cursor).toContain(`"artifact7": {\n      "url": "${base}/mcp"\n    }`);
 });
 
-test.skipIf(!hasCodex)('remove takes out only what setup added', async () => {
+test('remove takes out only what setup added', async () => {
   put('.codex/config.toml', 'model = "gpt"\n\n[mcp_servers.other]\nurl = "https://x"\n');
   put('.cursor/mcp.json', '{ "mcpServers": { "other": { "url": "https://x" } } }');
   put('.agents/skills/other/SKILL.md', '---\nname: other\n---\n');
@@ -130,7 +130,7 @@ test('a folder named setup in the current folder is never published', async () =
   expect(r.err).toContain('found no supported agent');
 });
 
-test.skipIf(!hasCodex)('follows symlinked configs and keeps their permissions', async () => {
+test('follows symlinked configs and keeps their permissions', async () => {
   put('dotfiles/claude.json', '{ "mcpServers": {} }');
   symlinkSync(file('dotfiles/claude.json'), file('.claude.json'));
   put('.codex/config.toml', '[mcp_servers.gh]\nurl = "https://gh"\nhttp_headers = { Authorization = "Bearer secret" }\n');
@@ -169,7 +169,7 @@ test('removing one agent keeps the shared skill for the others', async () => {
   expect(existsSync(file('.agents/skills/artifact7'))).toBe(false);
 });
 
-test.skipIf(!hasCodex)('an unreadable config is never replaced', async () => {
+test('an unreadable config is never replaced', async () => {
   if (process.getuid?.() === 0) return; // root reads everything
   put('.codex/config.toml', '[mcp_servers.gh]\nurl = "https://gh"\nhttp_headers = { Authorization = "Bearer secret" }\n');
   put('.cursor/mcp.json', '{ "mcpServers": { "gh": {} } }');
@@ -182,7 +182,7 @@ test.skipIf(!hasCodex)('an unreadable config is never replaced', async () => {
   expect(read('.cursor/mcp.json')).toBe('{ "mcpServers": { "gh": {} } }');
 });
 
-test.skipIf(!hasCodex)('an entry already pointing at us is left as the user has it', async () => {
+test('an entry already pointing at us is left as the user has it', async () => {
   const codex = `[mcp_servers.artifact7]\nurl = "${base}/mcp"\nenabled = false\n\n[mcp_servers.artifact7.http_headers]\nx = "y"\n`;
   put('.codex/config.toml', codex);
   const oc = `{ "mcp": { "artifact7": { "type": "remote", "url": "${base}/mcp", "enabled": false } } }`;
@@ -213,24 +213,39 @@ test('a link to a missing config is left alone', async () => {
   expect(lstatSync(file('.cursor/mcp.json')).isSymbolicLink()).toBe(true);
 });
 
-test.skipIf(!hasCodex)('codex: an artifact7 server pointing elsewhere is left alone', async () => {
-  const theirs = '[mcp_servers]\nartifact7 = { url = "http://localhost:8787/mcp" }  # mine\n';
+test('codex: an artifact7 server pointing elsewhere is left alone', async () => {
+  const theirs = '[mcp_servers."artifact7"]  # mine\nurl = "http://localhost:8787/mcp"\n';
   put('.codex/config.toml', theirs);
   const r = await run('setup', '--codex', '--mcp', '-y');
   expect(r.code).toBe(1);
   expect(r.err).toContain('pointing at http://localhost:8787/mcp');
   expect((await run('remove', '--codex', '-y')).code).toBe(1);
   expect(read('.codex/config.toml')).toBe(theirs);
+  // Named in a form setup does not edit (an inline table, a dotted key): left alone too.
+  for (const t of ['[mcp_servers]\nartifact7 = { url = "http://localhost:8787/mcp" }\n', 'mcp_servers.artifact7.url = "http://x"\n']) {
+    put('.codex/config.toml', t);
+    const r2 = await run('setup', '--codex', '--mcp', '-y');
+    expect(r2.code).toBe(1);
+    expect(r2.err).toContain('does not edit');
+    expect(read('.codex/config.toml')).toBe(t);
+  }
 });
 
-test('codex: without the codex command, says how to add it by hand', async () => {
-  mkdirSync(file('.codex'));
+test('codex: no codex command needed; the table is cut out with its subtables, the rest byte for byte', async () => {
+  const before = '# my config\r\nmodel = "gpt"\r\n\r\n[mcp_servers.other]\r\nurl = "https://x"\r\n';
+  put('.codex/config.toml', before);
   const node = Bun.which('node')!;
-  const p = Bun.spawn([node, CLI, 'setup', '--codex', '--mcp', '-y'], { env: { PATH: file('empty-bin'), HOME: home, ARTIFACT7_URL: base }, cwd: home, stderr: 'pipe' });
-  const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
-  expect(code).toBe(1);
-  expect(err).toContain(`codex mcp add artifact7 --url ${base}/mcp`);
-  expect(read('.agents/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL); // the skill still lands
+  const go = async (...args: string[]) => {
+    const p = Bun.spawn([node, CLI, ...args], { env: { PATH: file('empty-bin'), HOME: home, ARTIFACT7_URL: base }, cwd: home, stderr: 'pipe' });
+    const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+    return { err, code };
+  };
+  expect((await go('setup', '--codex', '--mcp', '-y')).code).toBe(0);
+  expect(read('.codex/config.toml')).toBe(`${before}\r\n[mcp_servers.artifact7]\r\nurl = "${base}/mcp"\r\n`);
+  put('.codex/config.toml', read('.codex/config.toml') + '\r\n[mcp_servers.artifact7.http_headers]\r\nx = "y"\r\n\r\n[profiles.fast]\r\nmodel = "mini"\r\n');
+  expect((await go('remove', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/config.toml')).toBe(`${before}\r\n[profiles.fast]\r\nmodel = "mini"\r\n`);
+  expect((await go('remove', '--codex', '-y')).code).toBe(0); // nothing left to remove
 });
 
 test('removing one agent keeps a skill another agent links to', async () => {
@@ -251,21 +266,6 @@ test('removing one agent keeps a skill another agent links to', async () => {
   expect(read('.claude/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
 });
 
-test('remove without the codex command: nothing to do unless the config names artifact7', async () => {
-  put('.codex/config.toml', 'model = "gpt"\n');
-  const node = Bun.which('node')!;
-  const go = async () => {
-    const p = Bun.spawn([node, CLI, 'remove', '--codex', '-y'], { env: { PATH: file('empty-bin'), HOME: home, ARTIFACT7_URL: base }, cwd: home, stderr: 'pipe' });
-    const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
-    return { err, code };
-  };
-  expect((await go()).code).toBe(0);
-  put('.codex/config.toml', `[mcp_servers.artifact7]\nurl = "${base}/mcp"\n`);
-  const r = await go();
-  expect(r.code).toBe(1);
-  expect(r.err).toContain('delete [mcp_servers.artifact7]');
-});
-
 test('a read-only config is left alone', async () => {
   put('.cursor/mcp.json', '{}');
   Bun.spawnSync(['chmod', '444', file('.cursor/mcp.json')]);
@@ -284,4 +284,114 @@ test('a linked shared skills folder stays while another agent reads it', async (
   const r = await run('remove', '--codex', '-y');
   expect(r.out).toContain('skill kept for OpenCode');
   expect(lstatSync(file('.agents/skills/artifact7')).isSymbolicLink()).toBe(true);
+});
+
+test('the rule: appended to the context file the agent reads, kept once, removed leaving the user text', async () => {
+  put('.codex/AGENTS.md', '# Mine\n\nBe brief.\n');
+  put('.pi/agent/CLAUDE.md', '# Pi notes\n'); // Pi reads one file per folder: this one, since there is no AGENTS.md
+  expect((await run('setup', '--codex', '--pi', '-y')).code).toBe(0);
+  expect((await run('setup', '--codex', '--pi', '-y')).code).toBe(0); // twice: one section
+  const codex = read('.codex/AGENTS.md');
+  expect(codex.startsWith('# Mine\n\nBe brief.\n\n<!-- artifact7 -->\n## Artifact7\n')).toBe(true);
+  expect(codex.match(/<!-- artifact7 -->/g)).toHaveLength(2);
+  expect(read('.pi/agent/CLAUDE.md')).toContain('<!-- artifact7 -->');
+  expect(existsSync(file('.pi/agent/AGENTS.md'))).toBe(false);
+  expect((await run('remove', '--codex', '--pi', '-y')).code).toBe(0);
+  expect(read('.codex/AGENTS.md')).toBe('# Mine\n\nBe brief.\n');
+  expect(read('.pi/agent/CLAUDE.md')).toBe('# Pi notes\n');
+  // A file that held only the rule goes with it.
+  expect((await run('setup', '--copilot', '-y')).code).toBe(0);
+  expect((await run('remove', '--copilot', '-y')).code).toBe(0);
+  expect(existsSync(file('.copilot/AGENTS.md'))).toBe(false);
+});
+
+test('codex reads AGENTS.override.md when it exists, so the rule goes there', async () => {
+  put('.codex/AGENTS.override.md', 'override\n');
+  expect((await run('setup', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/AGENTS.override.md')).toContain('## Artifact7');
+  expect(existsSync(file('.codex/AGENTS.md'))).toBe(false);
+});
+
+test('rule files: frontmatter where the agent wants it, another rule named artifact7 is left alone', async () => {
+  expect((await run('setup', '--cursor', '--vscode', '-y')).code).toBe(0);
+  expect(read('.cursor/rules/artifact7.mdc')).toStartWith('---\nalwaysApply: true\n---\n\n<!-- artifact7 -->\n## Artifact7');
+  expect(read('.config/Code/User/prompts/artifact7.instructions.md')).toStartWith('---\napplyTo: "**"\n---\n\n<!-- artifact7 -->\n');
+  put('.claude/rules/artifact7.md', 'my own rule\n');
+  const r = await run('setup', '--claude', '-y');
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('another rule');
+  expect(read('.claude/rules/artifact7.md')).toBe('my own rule\n');
+  expect((await run('remove', '--cursor', '-y')).code).toBe(0);
+  expect(existsSync(file('.cursor/rules/artifact7.mdc'))).toBe(false);
+});
+
+test('Gemini CLI and Antigravity share GEMINI.md: one section, kept while either is set up', async () => {
+  put('.gemini/settings.json', '{}');
+  mkdirSync(file('.gemini/antigravity'), { recursive: true });
+  const r = await run('setup', '--mcp', '-y');
+  expect(r.code).toBe(0);
+  expect(read('.gemini/GEMINI.md').match(/<!-- artifact7 -->/g)).toHaveLength(2);
+  expect(JSON.parse(read('.gemini/config/mcp_config.json'))).toEqual({ mcpServers: { artifact7: { serverUrl: `${base}/mcp` } } });
+  expect(read('.agent/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
+  const r2 = await run('remove', '--gemini', '-y');
+  expect(r2.out).toContain('rule kept for Antigravity');
+  expect(read('.gemini/GEMINI.md')).toContain('## Artifact7');
+  expect((await run('remove', '-y')).code).toBe(0);
+  expect(existsSync(file('.gemini/GEMINI.md'))).toBe(false);
+});
+
+test('Devin, Pi, --t3 and the hidden VS Code Insiders', async () => {
+  mkdirSync(file('.config/Code - Insiders/User'), { recursive: true });
+  mkdirSync(file('.config/devin'), { recursive: true });
+  const r = await run('setup', '--mcp', '-y');
+  expect(r.out).toContain('Devin');
+  expect(r.out).not.toContain('Insiders'); // found only when named
+  expect(JSON.parse(read('.config/devin/mcp_config.json'))).toEqual({ mcpServers: { artifact7: { transport: 'http', url: `${base}/mcp` } } });
+  expect(read('.config/devin/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
+  expect((await run('setup', '--vscode-insiders', '--pi', '--mcp', '-y')).code).toBe(0);
+  expect(JSON.parse(read('.config/Code - Insiders/User/mcp.json'))).toEqual({ servers: { artifact7: { type: 'http', url: `${base}/mcp` } } });
+  expect(JSON.parse(read('.pi/agent/mcp.json'))).toEqual({ mcpServers: { artifact7: { url: `${base}/mcp`, exposure: 'direct' } } });
+  const t3 = await run('setup', '--t3', '-y');
+  expect(t3.code).toBe(0);
+  expect(t3.out).toContain('Claude Code');
+  expect(t3.out).toContain('Codex');
+  expect(read('.claude/rules/artifact7.md')).toContain('## Artifact7');
+});
+
+test('review fixes: Insiders only blocks removal once set up; comments above the next table stay; near names and comments', async () => {
+  mkdirSync(file('.config/Code - Insiders/User'), { recursive: true });
+  mkdirSync(file('.codex'));
+  expect((await run('setup', '-y')).code).toBe(0);
+  expect((await run('remove', '-y')).code).toBe(0);
+  expect(existsSync(file('.agents/skills/artifact7'))).toBe(false);
+  expect((await run('setup', '--codex', '--vscode-insiders', '-y')).code).toBe(0);
+  expect((await run('remove', '-y')).out).toContain('skill kept for VS Code Insiders');
+
+  const tail = '# Linear, token in env\n[mcp_servers.linear]\nurl = "https://l"\n';
+  put('.codex/config.toml', `model = "x"\n\n[mcp_servers.artifact7]\nurl = "${base}/mcp"\n\n${tail}`);
+  expect((await run('remove', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/config.toml')).toBe(`model = "x"\n\n${tail}`);
+
+  for (const t of ['[mcp_servers.artifact7-local]\nurl = "http://l"\n', '# [mcp_servers.artifact7]\n# url = "http://old"\n']) {
+    put('.codex/config.toml', t);
+    expect((await run('setup', '--codex', '--mcp', '-y')).code).toBe(0);
+    expect(read('.codex/config.toml')).toBe(`${t}\n[mcp_servers.artifact7]\nurl = "${base}/mcp"\n`);
+  }
+  put('.codex/config.toml', 'mcp_servers = { other = { url = "https://x" } }\n');
+  const r = await run('setup', '--codex', '--mcp', '-y');
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('inline table');
+});
+
+test('review fixes: a blank AGENTS.override.md is skipped; Antigravity alone takes its rule with it', async () => {
+  put('.codex/AGENTS.override.md', '\n');
+  put('.codex/AGENTS.md', 'mine\n');
+  expect((await run('setup', '--codex', '-y')).code).toBe(0);
+  expect(read('.codex/AGENTS.override.md')).toBe('\n');
+  expect(read('.codex/AGENTS.md')).toContain('## Artifact7');
+
+  put('.gemini/settings.json', '{}'); // Gemini CLI installed, never set up
+  expect((await run('setup', '--antigravity', '-y')).code).toBe(0);
+  expect((await run('remove', '--antigravity', '-y')).code).toBe(0);
+  expect(existsSync(file('.gemini/GEMINI.md'))).toBe(false);
 });
