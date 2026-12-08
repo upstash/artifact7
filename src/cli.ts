@@ -15,7 +15,7 @@ const USAGE = `artifact7: publish any file or folder and get a link.
   artifact7 <file|folder> --edit <editLink>  update it, same link
   artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve or a setting
   artifact7 <link> [read options]        read an artifact (text to stdout, binary to a file, notes to stderr)
-  artifact7 setup [--mcp]                teach the coding agents on this machine to use artifact7 (remove: undo)
+  artifact7 setup [--no-mcp]             teach the coding agents on this machine to use artifact7 (remove: undo)
                                          (a file named setup or remove: publish it as ./setup)
 
 Publish options:

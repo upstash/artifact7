@@ -180,7 +180,7 @@ const GROUPS: Record<string, string[]> = { t3: ['claude', 'codex'] };
 const USAGE = `artifact7 setup: teach your coding agents to publish with artifact7.
 
   artifact7 setup [agents]    install the skill, a short always-on rule and the MCP server
-  artifact7 remove [agents]           take them out again
+  artifact7 remove [agents]   take them out again
 
 Agents: ${AGENTS.map((a) => `--${a.flag}`).join(' ')} --t3 (Claude Code and Codex)
   With none named, every agent found on this machine.
