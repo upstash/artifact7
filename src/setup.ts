@@ -595,6 +595,7 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
   const interactive = process.stdin.isTTY && process.stderr.isTTY && !flags.has('yes');
   const list = agents.map((a) => a.name).join(', ');
   const failures: string[] = [];
+  const skipped: string[] = [];
   let mcpChosen = false;
 
   if (command === 'remove') {
@@ -666,7 +667,9 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
         try {
           added.push(`${what} ${tilde(await step())}`);
         } catch (e) {
-          failures.push(`${agent.name}: ${(e as Error).message}`);
+          // The MCP server is extra by default: a config setup cannot edit is reported, not a failed setup.
+          if (what === 'MCP' && !flags.has('mcp')) skipped.push(`${agent.name}: MCP not added, ${(e as Error).message}`);
+          else failures.push(`${agent.name}: ${(e as Error).message}`);
         }
       }
       if (added.length) process.stdout.write(`${agent.name.padEnd(20)} ${added.join(', ')}\n`);
@@ -676,7 +679,7 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
       process.stdout.write(`\nRestart open agent sessions to load it, then ask one to share something as a link.\n`);
   }
 
-  for (const f of failures) process.stderr.write(`artifact7: ${f}\n`);
+  for (const f of [...skipped, ...failures]) process.stderr.write(`artifact7: ${f}\n`);
   await report(base, command, { agents: agents.map((a) => a.flag), mcp: command === 'setup' && mcpChosen });
   return failures.length ? 1 : 0;
 }

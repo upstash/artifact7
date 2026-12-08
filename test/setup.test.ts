@@ -495,3 +495,12 @@ test('OpenCode with a skipped rule keeps the shared skill; copies and lone marke
   expect((await run('remove', '-y')).out).toContain('Gemini CLI');
   expect(existsSync(file('.gemini/skills/artifact7'))).toBe(false);
 });
+
+test('a config setup cannot edit skips the MCP by default, and fails only when --mcp was asked for', async () => {
+  put('.codex/config.toml', 'mcp_servers = { other = { url = "https://x" } }\n');
+  const r = await run('setup', '--codex', '-y');
+  expect(r.code).toBe(0);
+  expect(r.err).toContain('MCP not added');
+  expect(read('.agents/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
+  expect((await run('setup', '--codex', '--mcp', '-y')).code).toBe(1);
+});
