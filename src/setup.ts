@@ -652,7 +652,6 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
     // The skill says when and how to publish; the MCP server is the way in when a sandbox blocks curl. --mcp is the old
     // opt-in, still accepted.
     const mcp = !flags.has('no-mcp');
-    mcpChosen = mcp;
     const skill = await fetchSkill(base);
     const mcpUrl = `${base}/mcp`;
     let anyAdded = false;
@@ -666,6 +665,7 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
       for (const [what, step] of steps) {
         try {
           added.push(`${what} ${tilde(await step())}`);
+          if (what === 'MCP') mcpChosen = true;
         } catch (e) {
           // The MCP server is extra by default: a config setup cannot edit is reported, not a failed setup.
           if (what === 'MCP' && !flags.has('mcp')) skipped.push(`${agent.name}: MCP not added, ${(e as Error).message}`);
