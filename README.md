@@ -7,9 +7,9 @@ HTML runs as a live page on its own origin, Markdown renders as a document, imag
 No install needed: tell your agent "put this on upload.artifact7.dev". To make it the default way your agents share things, set them up:
 
 ```bash
-npx artifact7 setup          # the skill and a short always-on rule, for every coding agent found on this machine
-npx artifact7 setup --mcp    # the MCP server too
-npx artifact7 remove         # undo
+npx artifact7 setup             # the skill, a short always-on rule and the MCP server, for every coding agent found on this machine
+npx artifact7 setup --no-mcp    # skip the MCP server
+npx artifact7 remove            # undo
 ```
 
 Supports Claude Code, Codex, Cursor, VS Code, OpenCode, Gemini CLI, GitHub Copilot CLI, Antigravity, Devin and Pi (VS Code Insiders when named: `--vscode-insiders`). Name some to limit it (`--claude --codex`); `--t3` sets up Claude Code and Codex for T3 Code. For claude.ai, ChatGPT and Grok, add a custom connector with `https://artifact7.dev/mcp`.

@@ -38,15 +38,21 @@ function put(path: string, text: string) {
 test('installs the skill only into agents found on the machine', async () => {
   mkdirSync(file('.claude'));
   mkdirSync(file('.codex'));
-  const r = await run('setup', '--yes');
+  const r = await run('setup', '--no-mcp', '--yes');
   expect(r.code).toBe(0);
   expect(read('.claude/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
   expect(read('.agents/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
   expect(existsSync(file('.cursor'))).toBe(false);
-  expect(existsSync(file('.claude.json'))).toBe(false); // no MCP without --mcp
+  expect(existsSync(file('.claude.json'))).toBe(false); // no MCP with --no-mcp
   expect(existsSync(file('.codex/config.toml'))).toBe(false);
   expect(read('.claude/rules/artifact7.md')).toStartWith('<!-- artifact7 -->\n## Artifact7\n');
   expect(read('.codex/AGENTS.md')).toMatch(/^<!-- artifact7 -->\n## Artifact7\n[\s\S]*\n<!-- artifact7 -->\n$/);
+});
+
+test('setup adds the MCP server by default', async () => {
+  mkdirSync(file('.claude'));
+  expect((await run('setup', '-y')).code).toBe(0);
+  expect(JSON.parse(read('.claude.json')).mcpServers.artifact7).toEqual({ type: 'http', url: `${base}/mcp` });
 });
 
 test('--mcp adds the server and keeps everything else in the configs', async () => {

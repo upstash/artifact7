@@ -1,5 +1,5 @@
-// `artifact7 setup` and `artifact7 remove`: put the artifact7 skill and an always-on rule (and, if asked, the MCP
-// server) into the coding agents on this machine. No account, so nothing to sign in to: only files are written.
+// `artifact7 setup` and `artifact7 remove`: put the artifact7 skill, an always-on rule and the MCP server into the
+// coding agents on this machine. No account, so nothing to sign in to: only files are written.
 // The agent list, file locations and editing rules follow Context7's `ctx7 setup` (upstash/context7, packages/cli).
 import { existsSync, realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
@@ -179,14 +179,13 @@ const GROUPS: Record<string, string[]> = { t3: ['claude', 'codex'] };
 
 const USAGE = `artifact7 setup: teach your coding agents to publish with artifact7.
 
-  artifact7 setup [agents] [--mcp]    install the skill and a short always-on rule (and with --mcp, the MCP server)
+  artifact7 setup [agents]    install the skill, a short always-on rule and the MCP server
   artifact7 remove [agents]           take them out again
 
 Agents: ${AGENTS.map((a) => `--${a.flag}`).join(' ')} --t3 (Claude Code and Codex)
   With none named, every agent found on this machine.
 
-  --mcp        also add the MCP server (agents with a shell do fine with the skill alone)
-  --no-mcp     skip the MCP question
+  --no-mcp     skip the MCP server
   -y, --yes    do not ask anything
 
 Setup and remove send one anonymous count (which agents, MCP or not) to artifact7.dev.
@@ -649,11 +648,9 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
       process.stdout.write(`${agent.name.padEnd(20)} ${removed.length ? removed.join(', ') : 'nothing removed'}\n`);
     }
   } else {
-    let mcp = flags.has('mcp');
-    if (!mcp && !flags.has('no-mcp') && interactive) {
-      process.stderr.write(`Installing the artifact7 skill for ${list}.\n`);
-      mcp = await ask('Also add the artifact7 MCP server? Agents with a shell do fine without it.', false);
-    }
+    // The skill says when and how to publish; the MCP server is the way in when a sandbox blocks curl. --mcp is the old
+    // opt-in, still accepted.
+    const mcp = !flags.has('no-mcp');
     mcpChosen = mcp;
     const skill = await fetchSkill(base);
     const mcpUrl = `${base}/mcp`;
