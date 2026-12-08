@@ -13,7 +13,7 @@ const USAGE = `artifact7: publish any file or folder and get a link.
   artifact7 <file|folder> [options]      publish (use - for stdin); a folder is a site, index.html first
                                          (dotfiles such as .env and node_modules are left out)
   artifact7 <file|folder> --edit <editLink>  update it, same link
-  artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve or a setting
+  artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve, --reply or a setting
   artifact7 <link> [read options]        read an artifact (text to stdout, binary to a file, notes to stderr)
   artifact7 setup [--no-mcp]             teach the coding agents on this machine to use artifact7 (remove: undo)
                                          (a file named setup or remove: publish it as ./setup)
@@ -26,6 +26,7 @@ Publish options:
   --set <key>=<json>       write a store key (repeatable; a value that is not JSON is a string)
   --unset <key>            delete a store key
   --resolve <noteId>[=<reply>]  close a viewer's note (repeatable)
+  --reply <noteId>=<text>       answer a note and leave it open (repeatable)
   --lifetime <time>        10m, 2h, 7d, 1y, forever (default). 0 deletes
   --max-opens <n>          views allowed from now on (1 = view once), or "unlimited"
   --password <pw>          viewers must enter it ("" removes it)
@@ -45,7 +46,7 @@ Env: ARTIFACT7_URL (default ${BASE})`;
 type Opts = { [k: string]: string | true | string[] };
 
 const SINGLE = new Set(['name', 'type', 'edit', 'lifetime', 'max-opens', 'password', 'version', 'out', 'file', 'find', 'prefix']);
-const MULTI = new Set(['replace', 'with', 'set', 'unset', 'resolve']);
+const MULTI = new Set(['replace', 'with', 'set', 'unset', 'resolve', 'reply']);
 const ALIASES: Record<string, string> = { maxOpens: 'max-opens', max_opens: 'max-opens' };
 
 function parse(argv: string[]): { pos: string[]; opts: Opts } {
@@ -99,10 +100,11 @@ function printNotes(notes: any[] | undefined, open?: number) {
   if (!notes?.length) return;
   const total = Math.max(open ?? 0, notes.length);
   const shown = total > notes.length ? ` (newest ${notes.length} shown)` : '';
-  process.stderr.write(`\n--- ${total} open note(s)${shown}; close with --resolve <id>[=<reply>] ---\n`);
+  process.stderr.write(`\n--- ${total} open note(s)${shown}; answer with --reply <id>=<text>, close with --resolve <id>[=<reply>] ---\n`);
   for (const n of notes) {
     const on = n.on ? ` on "${clean(n.on).replace(/\s+/g, ' ').slice(0, 120)}"` : '';
     process.stderr.write(`${n.id} ${clean(n.by) || 'Someone'}${on}${n.file ? ` (${clean(n.file)})` : ''}: ${clean(n.text)}\n`);
+    for (const r of n.replies ?? []) process.stderr.write(`  ${r.agent ? 'Agent' : clean(r.by) || 'Someone'}: ${clean(r.text)}\n`);
   }
 }
 
@@ -276,6 +278,7 @@ function summary(r: Record<string, any>): string {
   lines.push(facts);
   if (r.set) lines.push(`store rev ${r.set.rev}`);
   if (r.resolved?.length) lines.push(`closed notes: ${r.resolved.join(', ')}`);
+  if (r.replied?.length) lines.push(`replied to notes: ${r.replied.join(', ')}`);
   return lines.join('\n');
 }
 
@@ -302,13 +305,19 @@ async function main() {
     o[at < 0 ? r : r.slice(0, at)] = at < 0 ? '' : r.slice(at + 1);
     return o;
   }, {});
-  const changes = set || replaces.length || resolve || ['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
+  const reply = (opts.reply as string[] | undefined)?.reduce<Record<string, string>>((o, r) => {
+    const at = r.indexOf('=');
+    if (at < 1) die('--reply takes <noteId>=<text>');
+    o[r.slice(0, at)] = r.slice(at + 1);
+    return o;
+  }, {});
+  const changes = set || replaces.length || resolve || reply || ['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
 
   // A link alone reads; a link with changes writes (the editLink for everything, the share link for store keys).
   if (target && isLink(target)) {
     if (!changes) return readCmd(target, opts, str);
     if (isEditLink(target)) edit = target;
-    else if (!set || replaces.length || resolve) die('changes need the editLink (only --set works with the share link)');
+    else if (!set || replaces.length || resolve || reply) die('changes need the editLink (only --set works with the share link)');
     target = undefined;
   }
 
@@ -319,6 +328,7 @@ async function main() {
   for (const [flag, p] of Object.entries(settings)) if (str(flag) !== undefined) params[p] = str(flag);
   if (set) params.set = set;
   if (resolve) params.resolve = resolve;
+  if (reply) params.reply = reply;
   if (replaces.length) params.replace = replaces.map((find, i) => ({ find, with: withs[i] }));
 
   let r: Record<string, any>;
@@ -337,7 +347,7 @@ async function main() {
     }
     const content = target === '-' ? await stdin() : new Uint8Array(await readFile(target).catch(() => die(`cannot read ${target}`)));
     if (content.byteLength > SINGLE_MAX) die(`stdin over ${SINGLE_MAX / 1024 / 1024} MB: save it to a file and publish the file`);
-    if (params.set || params.resolve || params.replace) r = await postJson('/api/publish', { ...params, content: Buffer.from(content).toString('base64'), encoding: 'base64' });
+    if (params.set || params.resolve || params.reply || params.replace) r = await postJson('/api/publish', { ...params, content: Buffer.from(content).toString('base64'), encoding: 'base64' });
     else {
       const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
       r = await call(`/api/publish?${q}`, { method: 'POST', body: content, headers: { 'content-type': 'application/octet-stream' } });
