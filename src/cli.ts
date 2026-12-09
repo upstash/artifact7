@@ -319,14 +319,16 @@ async function main() {
     o[r.slice(0, at)] = r.slice(at + 1);
     return o;
   }, {});
-  const changes = set || replaces.length || resolve || reply || ['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
+  const setting = ['lifetime', 'max-opens', 'name'].some((k) => str(k) !== undefined);
+  const changes = set || replaces.length || resolve || reply || setting || str('password') !== undefined;
 
   // A link alone reads; a link with changes writes (the editLink for everything, the share link for store keys).
-  // Signed in, the page's own link works for everything too, for its owner and its editors.
+  // Signed in, the page's own link works for everything too, for its owner and its editors; a visitor's store write
+  // (--set outside owner/, with the page's --password if it has one) still goes through the share link.
   if (target && isLink(target)) {
     if (!changes) return readCmd(target, opts, str);
-    const onlySet = !!set && !replaces.length && !resolve && !reply && !['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
-    if (isEditLink(target) || (KEY && !onlySet)) edit = target;
+    const visitorWrite = !!set && !setting && !replaces.length && !resolve && !reply && !Object.keys(set).some((k) => k.startsWith('owner/'));
+    if (isEditLink(target) || (KEY && !visitorWrite)) edit = target;
     else if (!set || replaces.length || resolve || reply) die('changes need the editLink (only --set works with the share link), or artifact7 login if the page is yours');
     target = undefined;
   }

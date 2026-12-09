@@ -220,9 +220,10 @@ const real = (p: string) => {
 /**
  * Writes a config file without changing how it is kept: a symlink (dotfile managers) is followed and its target
  * written, the file keeps its permissions (configs hold other servers' tokens), and the new text goes through a
- * temporary file beside it, so an agent reading its config never sees half of it.
+ * temporary file beside it, so an agent reading its config never sees half of it. With `secret` (our key is in it), only
+ * its owner may read it (mode 600; not on Windows).
  */
-async function writeConfig(file: string, text: string) {
+async function writeConfig(file: string, text: string, secret = false) {
   let target = file;
   if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) {
     target = await realpath(file).catch(() => {
@@ -235,7 +236,7 @@ async function writeConfig(file: string, text: string) {
   const tmp = join(dirname(target), `.${basename(target)}.artifact7-${process.pid}.tmp`);
   try {
     await writeFile(tmp, text, { mode: 0o600 });
-    if (mode !== undefined) await chmod(tmp, mode & 0o7777);
+    if (mode !== undefined && !(secret && process.platform !== 'win32')) await chmod(tmp, mode & 0o7777);
     await rename(tmp, target);
   } catch (e) {
     await rm(tmp, { force: true });
@@ -328,32 +329,33 @@ const isOurBearer = (v: unknown) => typeof v === 'string' && /^Bearer a7k_[a-z2-
 
 /**
  * Puts our key into the Authorization header of our server's entry (`key`), or takes it out (`undefined`). Returns
- * whether the file has our entry at all. Codex and others read only a header named exactly Authorization.
+ * whether the file changed, or undefined when it has no entry of ours. Codex and others read only a header named exactly
+ * Authorization.
  */
-async function jsonHeader(file: string, key: string, url: string, token: string | undefined): Promise<boolean> {
+async function jsonHeader(file: string, key: string, url: string, token: string | undefined): Promise<boolean | undefined> {
   let text = (await readIfExists(file)) ?? '';
   const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
   text = text.slice(bom.length);
-  if (!text.trim()) return false;
+  if (!text.trim()) return undefined;
   const errors: ParseError[] = [];
   const data = parse(text, errors, { allowTrailingComma: true });
   if (errors.length || !data || typeof data !== 'object' || Array.isArray(data)) throw new SetupError(`${tilde(file)} is not valid JSON; left as is`);
   const entry = data[key]?.[NAME];
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry) || urlOf(entry) !== url) return false;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry) || urlOf(entry) !== url) return undefined;
   const headers = entry.headers;
   if (headers !== undefined && (!headers || typeof headers !== 'object' || Array.isArray(headers)))
     throw new SetupError(`${tilde(file)}: the ${NAME} server's headers are not an object; left as is`);
   const old = headers?.Authorization;
   if (old !== undefined && !isOurBearer(old)) throw new SetupError(`${tilde(file)}: the ${NAME} server has another Authorization header; left as is`);
   const value = token ? bearerOf(token) : undefined;
-  if (old === value) return true;
+  if (old === value) return false;
   // The last header out takes the empty headers object with it.
   const path = !token && Object.keys(headers ?? {}).length === 1 ? [key, NAME, 'headers'] : [key, NAME, 'headers', 'Authorization'];
   const indent = text.match(/^[ \t]+(?=")/m)?.[0];
   const edits = modify(text, path, value, {
     formattingOptions: { insertSpaces: !indent?.startsWith('\t'), tabSize: indent && !indent.startsWith('\t') ? indent.length : 2, eol: '\n' },
   });
-  await writeConfig(file, bom + applyEdits(text, edits));
+  await writeConfig(file, bom + applyEdits(text, edits), !!token);
   return true;
 }
 
@@ -425,7 +427,7 @@ async function addToml(file: string, url: string): Promise<string> {
 const TOML_HEADERS = new RegExp(`^[\\t ]*\\[[\\t ]*${TOML_TABLE}[\\t ]*\\.[\\t ]*(?:http_headers|"http_headers"|'http_headers')[\\t ]*\\][\\t ]*(?:#.*)?(?:\\r?\\n|$)`, 'm');
 const TOML_AUTH = /^[\t ]*(?:Authorization|"Authorization"|'Authorization')[\t ]*=[\t ]*(.*?)[\t ]*(?:\r?\n|$)/m;
 
-/** The same for Codex: our key in an http_headers subtable of our server's table. Undefined when there is no table of ours. */
+/** The same for Codex: our key in an http_headers subtable of our server's table. The file when it changed, else undefined. */
 async function tomlHeader(file: string, url: string, token: string | undefined): Promise<string | undefined> {
   const raw = await readIfExists(file);
   if (raw === undefined) return undefined;
@@ -457,10 +459,9 @@ async function tomlHeader(file: string, url: string, token: string | undefined):
   } else if (token) {
     next = `${sec.replace(/(?:\r?\n)*$/, '')}${eol}${eol}[mcp_servers.${NAME}.http_headers]${eol}${line}`;
   }
-  if (next !== sec) {
-    if (!next.endsWith('\n')) next += eol;
-    await writeConfig(file, raw.slice(0, found.start) + next.replace(/(?:\r?\n){2,}$/, eol) + raw.slice(found.end));
-  }
+  if (next === sec) return undefined;
+  if (!next.endsWith('\n')) next += eol;
+  await writeConfig(file, raw.slice(0, found.start) + next.replace(/(?:\r?\n){2,}$/, eol) + raw.slice(found.end), !!token);
   return file;
 }
 
@@ -612,17 +613,20 @@ async function addMcp(agent: Agent, url: string): Promise<string> {
   return file;
 }
 
-/** Our key into this agent's artifact7 MCP entry, or out of it. The file changed, or undefined when it has no entry of ours. */
+/** Our key into this agent's artifact7 MCP entry, or out of it. The file changed, or undefined when nothing did. */
 async function setMcpHeader(agent: Agent, url: string, token: string | undefined): Promise<string | undefined> {
   const t = agent.mcp;
   if (t.kind === 'toml') return tomlHeader(t.file(), url, token);
-  for (const file of t.files()) if (existsSync(file) && (await jsonHeader(file, t.key, url, token))) return file;
+  for (const file of t.files()) {
+    const changed = existsSync(file) ? await jsonHeader(file, t.key, url, token) : undefined;
+    if (changed !== undefined) return changed ? file : undefined;
+  }
   return undefined;
 }
 
 /**
  * After login or logout: every agent whose MCP entry setup wrote gets the key in its Authorization header, or loses it.
- * Returns one line per agent touched, and the ones left as they were.
+ * Returns one line per agent whose file changed, and the ones that could not be changed.
  */
 export async function mcpSignIn(base: string, token: string | undefined): Promise<{ done: string[]; left: string[] }> {
   const done: string[] = [];

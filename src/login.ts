@@ -28,13 +28,16 @@ function openBrowser(url: string) {
   } catch {}
 }
 
-/** Edit links the skill saved: one read with each makes the page ours, if nobody owns it yet. Gone pages are skipped. */
-async function claimSaved(base: string, key: string): Promise<number> {
+/**
+ * Edit links the skill saved: one read with each makes the page ours, if nobody owns it yet. Returns how many were read
+ * (gone pages count as done) and how many could not be read now (rate limited, or no answer).
+ */
+async function claimSaved(base: string, key: string): Promise<{ read: number; skipped: number }> {
   let text: string;
   try {
     text = await readFile(join(keyDir(), 'links.jsonl'), 'utf8');
   } catch {
-    return 0;
+    return { read: 0, skipped: 0 };
   }
   const edits = new Set<string>();
   for (const line of text.split('\n')) {
@@ -44,12 +47,14 @@ async function claimSaved(base: string, key: string): Promise<number> {
       if (typeof e === 'string' && e.startsWith(`${base}/`) && /[?&]edit=[a-z2-9]{32}(?:&|$)/.test(e)) edits.add(e);
     } catch {}
   }
-  let n = 0;
+  let read = 0;
+  let skipped = 0;
   for (const link of edits) {
     const r = await post(base, '/api/read', { link }, key).catch(() => null);
-    if (r?.status === 200) n++;
+    if (r?.status === 200) read++;
+    else if (!r || r.status === 429 || r.status >= 500) skipped++;
   }
-  return n;
+  return { read, skipped };
 }
 
 export async function login(base: string): Promise<number> {
@@ -58,7 +63,13 @@ export async function login(base: string): Promise<number> {
     err(`artifact7: could not start a login: ${start.data.error ?? `HTTP ${start.status}`}`);
     return 1;
   }
-  const { code, link, poll } = start.data as { code: string; link: string; poll: string };
+  const { code, poll } = start.data as { code: string; poll: string };
+  // The page to open is ours to build: a link from the answer never reaches the browser opener.
+  if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(String(code))) {
+    err('artifact7: could not start a login: unexpected answer from the server');
+    return 1;
+  }
+  const link = `${base}/login?code=${code}`;
   const interval = Math.max(1, Number(start.data.interval) || 3) * 1000;
   const until = Date.now() + (Number(start.data.expiresIn) || 600) * 1000;
   out(`Open this link and sign in. Connect only if it shows the code ${code}:\n\n  ${link}\n`);
@@ -90,8 +101,9 @@ export async function login(base: string): Promise<number> {
   await chmod(keyFile(base), 0o600);
   if (old && old !== key) await post(base, '/api/logout', {}, old).catch(() => {});
   out(`Signed in${email ? ` as ${email}` : ''}. Key saved in ${keyFile(base).replace(process.env.HOME ?? '\0', '~')}.`);
-  const claimed = await claimSaved(base, key);
-  if (claimed) out(`${claimed} page${claimed === 1 ? '' : 's'} from ~/.artifact7/links.jsonl ${claimed === 1 ? 'is' : 'are'} yours now (those nobody owned yet).`);
+  const { read, skipped } = await claimSaved(base, key);
+  if (read) out(`Opened ${read} saved edit link${read === 1 ? '' : 's'} from ~/.artifact7/links.jsonl: those pages are yours now, unless someone owned them already.`);
+  if (skipped) err(`artifact7: ${skipped} saved edit link${skipped === 1 ? '' : 's'} could not be opened now; run artifact7 login again later to claim ${skipped === 1 ? 'it' : 'them'}.`);
   const { done, left } = await mcpSignIn(base, key);
   for (const l of done) out(l);
   for (const l of left) err(`artifact7: ${l}`);
