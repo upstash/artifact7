@@ -102,7 +102,7 @@ export async function login(base: string): Promise<number> {
   if (old && old !== key) await post(base, '/api/logout', {}, old).catch(() => {});
   out(`Signed in${email ? ` as ${email}` : ''}. Key saved in ${keyFile(base).replace(process.env.HOME ?? '\0', '~')}.`);
   const { read, skipped } = await claimSaved(base, key);
-  if (read) out(`Opened ${read} saved edit link${read === 1 ? '' : 's'} from ~/.artifact7/links.jsonl: those pages are yours now, unless someone owned them already.`);
+  if (read) out(`Opened ${read} saved edit link${read === 1 ? '' : 's'} from ~/.artifact7/links.jsonl: those artifacts are yours now, unless someone owned them already.`);
   if (skipped) err(`artifact7: ${skipped} saved edit link${skipped === 1 ? '' : 's'} could not be opened now; run artifact7 login again later to claim ${skipped === 1 ? 'it' : 'them'}.`);
   const { done, left } = await mcpSignIn(base, key);
   for (const l of done) out(l);
