@@ -8,6 +8,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
 import bundledSkill from '../skills/artifact7/SKILL.md' with { type: 'text' };
+import { DEFAULT_BASE, readKey } from './key';
 
 const NAME = 'artifact7';
 
@@ -321,6 +322,41 @@ async function editJson(file: string, key: string, url: string, entry: Record<st
   return true;
 }
 
+/** Our key's header value; another Authorization header in our entry is the user's, and stays. */
+const bearerOf = (key: string) => `Bearer ${key}`;
+const isOurBearer = (v: unknown) => typeof v === 'string' && /^Bearer a7k_[a-z2-9]{40}$/.test(v);
+
+/**
+ * Puts our key into the Authorization header of our server's entry (`key`), or takes it out (`undefined`). Returns
+ * whether the file has our entry at all. Codex and others read only a header named exactly Authorization.
+ */
+async function jsonHeader(file: string, key: string, url: string, token: string | undefined): Promise<boolean> {
+  let text = (await readIfExists(file)) ?? '';
+  const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+  text = text.slice(bom.length);
+  if (!text.trim()) return false;
+  const errors: ParseError[] = [];
+  const data = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length || !data || typeof data !== 'object' || Array.isArray(data)) throw new SetupError(`${tilde(file)} is not valid JSON; left as is`);
+  const entry = data[key]?.[NAME];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry) || urlOf(entry) !== url) return false;
+  const headers = entry.headers;
+  if (headers !== undefined && (!headers || typeof headers !== 'object' || Array.isArray(headers)))
+    throw new SetupError(`${tilde(file)}: the ${NAME} server's headers are not an object; left as is`);
+  const old = headers?.Authorization;
+  if (old !== undefined && !isOurBearer(old)) throw new SetupError(`${tilde(file)}: the ${NAME} server has another Authorization header; left as is`);
+  const value = token ? bearerOf(token) : undefined;
+  if (old === value) return true;
+  // The last header out takes the empty headers object with it.
+  const path = !token && Object.keys(headers ?? {}).length === 1 ? [key, NAME, 'headers'] : [key, NAME, 'headers', 'Authorization'];
+  const indent = text.match(/^[ \t]+(?=")/m)?.[0];
+  const edits = modify(text, path, value, {
+    formattingOptions: { insertSpaces: !indent?.startsWith('\t'), tabSize: indent && !indent.startsWith('\t') ? indent.length : 2, eol: '\n' },
+  });
+  await writeConfig(file, bom + applyEdits(text, edits));
+  return true;
+}
+
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const eolOf = (t: string) => (t.includes('\r\n') ? '\r\n' : '\n');
 
@@ -383,6 +419,48 @@ async function addToml(file: string, url: string): Promise<string> {
   const block = `[mcp_servers.${NAME}]${eol}url = ${JSON.stringify(url)}${eol}`;
   const sep = raw.length === 0 ? '' : raw.endsWith('\n') ? eol : eol + eol;
   await writeConfig(file, raw + sep + block);
+  return file;
+}
+
+const TOML_HEADERS = new RegExp(`^[\\t ]*\\[[\\t ]*${TOML_TABLE}[\\t ]*\\.[\\t ]*(?:http_headers|"http_headers"|'http_headers')[\\t ]*\\][\\t ]*(?:#.*)?(?:\\r?\\n|$)`, 'm');
+const TOML_AUTH = /^[\t ]*(?:Authorization|"Authorization"|'Authorization')[\t ]*=[\t ]*(.*?)[\t ]*(?:\r?\n|$)/m;
+
+/** The same for Codex: our key in an http_headers subtable of our server's table. Undefined when there is no table of ours. */
+async function tomlHeader(file: string, url: string, token: string | undefined): Promise<string | undefined> {
+  const raw = await readIfExists(file);
+  if (raw === undefined) return undefined;
+  const found = tomlSection(file, raw);
+  if (!found || found.url !== url) return undefined;
+  const eol = eolOf(raw);
+  const sec = raw.slice(found.start, found.end);
+  const firstBreak = sec.indexOf('\n') + 1 || sec.length;
+  const nextTable = /^[\t ]*\[/m.exec(sec.slice(firstBreak));
+  const main = sec.slice(firstBreak, nextTable ? firstBreak + nextTable.index : sec.length);
+  if (/^[\t ]*["']?http_headers["']?[\t ]*[.=]/m.test(main)) throw new SetupError(`${tilde(file)}: the ${NAME} server keeps its headers in a form setup does not edit; left as is`);
+  const line = token ? `Authorization = ${JSON.stringify(bearerOf(token))}${eol}` : '';
+  const h = TOML_HEADERS.exec(sec);
+  let next = sec;
+  if (h) {
+    const bodyStart = h.index + h[0].length;
+    const after = /^[\t ]*\[/m.exec(sec.slice(bodyStart));
+    const bodyEnd = after ? bodyStart + after.index : sec.length;
+    let body = sec.slice(bodyStart, bodyEnd);
+    const a = TOML_AUTH.exec(body);
+    if (a) {
+      const v = a[1]!.replace(/^["']|["']$/g, '');
+      if (!isOurBearer(v)) throw new SetupError(`${tilde(file)}: the ${NAME} server has another Authorization header; left as is`);
+      body = body.slice(0, a.index) + line + body.slice(a.index + a[0].length);
+    } else body = line + body;
+    // A headers table left with nothing in it goes.
+    const empty = !body.split(/\r?\n/).some((l) => l.trim() && !l.trim().startsWith('#'));
+    next = empty ? sec.slice(0, h.index) + sec.slice(bodyEnd) : sec.slice(0, bodyStart) + body + sec.slice(bodyEnd);
+  } else if (token) {
+    next = `${sec.replace(/(?:\r?\n)*$/, '')}${eol}${eol}[mcp_servers.${NAME}.http_headers]${eol}${line}`;
+  }
+  if (next !== sec) {
+    if (!next.endsWith('\n')) next += eol;
+    await writeConfig(file, raw.slice(0, found.start) + next.replace(/(?:\r?\n){2,}$/, eol) + raw.slice(found.end));
+  }
   return file;
 }
 
@@ -513,8 +591,6 @@ async function isSetUp(agent: Agent, mcpUrl: string): Promise<boolean> {
 
 // ---------- usage count ----------
 
-const DEFAULT_BASE = 'https://artifact7.dev';
-
 /** One anonymous event per setup or remove (which agents, MCP or not), so installs can be counted. Never blocks long. */
 async function report(base: string, event: string, data: Record<string, unknown>) {
   const on = (v: string | undefined) => !!v && !/^(0|false|no)$/i.test(v);
@@ -534,6 +610,32 @@ async function addMcp(agent: Agent, url: string): Promise<string> {
   const file = files.find((f) => existsSync(f)) ?? files[0]!;
   await editJson(file, t.key, url, t.entry(url));
   return file;
+}
+
+/** Our key into this agent's artifact7 MCP entry, or out of it. The file changed, or undefined when it has no entry of ours. */
+async function setMcpHeader(agent: Agent, url: string, token: string | undefined): Promise<string | undefined> {
+  const t = agent.mcp;
+  if (t.kind === 'toml') return tomlHeader(t.file(), url, token);
+  for (const file of t.files()) if (existsSync(file) && (await jsonHeader(file, t.key, url, token))) return file;
+  return undefined;
+}
+
+/**
+ * After login or logout: every agent whose MCP entry setup wrote gets the key in its Authorization header, or loses it.
+ * Returns one line per agent touched, and the ones left as they were.
+ */
+export async function mcpSignIn(base: string, token: string | undefined): Promise<{ done: string[]; left: string[] }> {
+  const done: string[] = [];
+  const left: string[] = [];
+  for (const agent of AGENTS) {
+    try {
+      const f = await setMcpHeader(agent, `${base}/mcp`, token);
+      if (f) done.push(`${agent.name.padEnd(20)} MCP ${token ? 'signed in' : 'signed out'} (${tilde(f)})`);
+    } catch (e) {
+      left.push(`${agent.name}: ${(e as Error).message}`);
+    }
+  }
+  return { done, left };
 }
 
 async function removeMcp(agent: Agent, url: string): Promise<string | undefined> {
@@ -654,6 +756,8 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
     const mcp = !flags.has('no-mcp');
     const skill = await fetchSkill(base);
     const mcpUrl = `${base}/mcp`;
+    // Signed in (artifact7 login): the MCP entry carries the key too.
+    const key = readKey(base);
     let anyAdded = false;
     for (const agent of agents) {
       const added: string[] = [];
@@ -661,7 +765,15 @@ export async function runSetup(command: 'setup' | 'remove', argv: string[], base
         ['skill', () => installSkill(agent.skills(), skill)],
         ['rule', () => installRule(agent.rule)],
       ];
-      if (mcp) steps.push(['MCP', () => addMcp(agent, mcpUrl)]);
+      if (mcp)
+        steps.push([
+          'MCP',
+          async () => {
+            const f = await addMcp(agent, mcpUrl);
+            if (key) await setMcpHeader(agent, mcpUrl, key);
+            return f;
+          },
+        ]);
       for (const [what, step] of steps) {
         try {
           added.push(`${what} ${tilde(await step())}`);

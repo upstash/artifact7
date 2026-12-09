@@ -4,19 +4,26 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
+import { authHeader, DEFAULT_BASE, readKey } from './key';
+import { login, logout } from './login';
 import { runSetup } from './setup';
 
-const BASE = (process.env.ARTIFACT7_URL ?? 'https://artifact7.dev').replace(/\/$/, '');
+const BASE = (process.env.ARTIFACT7_URL ?? DEFAULT_BASE).replace(/\/$/, '');
+/** Signed in (artifact7 login): sent with every publish and read, only to the server that issued it. */
+const KEY = readKey(BASE);
 
 const USAGE = `artifact7: publish any file or folder and get a link.
 
   artifact7 <file|folder> [options]      publish (use - for stdin); a folder is a site, index.html first
                                          (dotfiles such as .env and node_modules are left out)
-  artifact7 <file|folder> --edit <editLink>  update it, same link
+  artifact7 <file|folder> --edit <editLink>  update it, same link (signed in, the page's link works too)
   artifact7 <editLink> [options]         change one thing: --replace, --set, --resolve, --reply or a setting
   artifact7 <link> [read options]        read an artifact (text to stdout, binary to a file, notes to stderr)
   artifact7 setup [--no-mcp]             teach the coding agents on this machine to use artifact7 (remove: undo)
                                          (a file named setup or remove: publish it as ./setup)
+  artifact7 login                        optional: sign in, so your pages are yours (their link works for changes,
+                                         and agents can list them); also signs in the agents' MCP server
+  artifact7 logout                       sign out here and in the agents' MCP server
 
 Publish options:
   --name <name>            file name (decides how it renders); default: the file's name
@@ -86,7 +93,7 @@ async function stdin(): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 async function call(path: string, init: RequestInit): Promise<Record<string, any>> {
-  const res = await fetch(`${BASE}${path}`, init);
+  const res = await fetch(`${BASE}${path}`, { ...init, headers: { ...(init.headers as Record<string, string>), ...authHeader(KEY) } });
   const data = (await res.json().catch(() => ({ error: `HTTP ${res.status}` }))) as Record<string, any>;
   if (!res.ok) die(String(data.error ?? `HTTP ${res.status}`));
   return data;
@@ -287,6 +294,7 @@ async function main() {
   // Always the command, even with a file or folder of that name here (publishing it by mistake would make it public):
   // `artifact7 ./setup` publishes that one.
   if (command === 'setup' || command === 'remove') process.exit(await runSetup(command, rest, BASE));
+  if ((command === 'login' || command === 'logout') && !rest.length) process.exit(await (command === 'login' ? login : logout)(BASE));
   const { pos, opts } = parse(process.argv.slice(2));
   if (opts.help || (pos.length === 0 && !opts.edit)) {
     process.stdout.write(USAGE + '\n');
@@ -314,10 +322,12 @@ async function main() {
   const changes = set || replaces.length || resolve || reply || ['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
 
   // A link alone reads; a link with changes writes (the editLink for everything, the share link for store keys).
+  // Signed in, the page's own link works for everything too, for its owner and its editors.
   if (target && isLink(target)) {
     if (!changes) return readCmd(target, opts, str);
-    if (isEditLink(target)) edit = target;
-    else if (!set || replaces.length || resolve || reply) die('changes need the editLink (only --set works with the share link)');
+    const onlySet = !!set && !replaces.length && !resolve && !reply && !['lifetime', 'max-opens', 'password', 'name'].some((k) => str(k) !== undefined);
+    if (isEditLink(target) || (KEY && !onlySet)) edit = target;
+    else if (!set || replaces.length || resolve || reply) die('changes need the editLink (only --set works with the share link), or artifact7 login if the page is yours');
     target = undefined;
   }
 

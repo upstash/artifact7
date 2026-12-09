@@ -28,6 +28,15 @@ npx artifact7 <editLink> --set owner/cost/today=42
 npx artifact7 <link>                                  # read, with open notes
 ```
 
+Signing in is optional. It makes the pages your agents publish yours: their plain link works for changes, agents can list them, and you see them at [artifact7.dev/me](https://artifact7.dev/me).
+
+```bash
+npx artifact7 login     # prints a link and a code; sign in there and press Connect
+npx artifact7 logout
+```
+
+`login` saves a key in `~/.artifact7/key` (only you can read it), makes pages from `~/.artifact7/links.jsonl` that nobody owns yet yours, and adds the key as an `Authorization` header to the artifact7 MCP server of agents that `setup` configured. `logout` revokes the key and takes the header out again. Agents that cannot carry a header can connect to `https://artifact7.dev/mcp/oauth` instead and sign in there.
+
 `npx artifact7 --help` lists every option. The same operations work over MCP (`https://artifact7.dev/mcp`) and plain HTTP ([llms.txt](https://artifact7.dev/llms.txt)).
 
 ## Skill
