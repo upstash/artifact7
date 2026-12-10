@@ -339,7 +339,7 @@ test('Gemini CLI and Antigravity share GEMINI.md: one section, kept while either
   expect(r.code).toBe(0);
   expect(read('.gemini/GEMINI.md').match(/<!-- artifact7 -->/g)).toHaveLength(2);
   expect(JSON.parse(read('.gemini/config/mcp_config.json'))).toEqual({ mcpServers: { artifact7: { serverUrl: `${base}/mcp` } } });
-  expect(read('.agent/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
+  expect(read('.gemini/config/skills/artifact7/SKILL.md')).toBe(LIVE_SKILL);
   const r2 = await run('remove', '--gemini', '-y');
   expect(r2.out).toContain('rule kept for Antigravity');
   expect(read('.gemini/GEMINI.md')).toContain('## Artifact7');

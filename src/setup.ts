@@ -137,8 +137,9 @@ export const AGENTS: Agent[] = [
     // Antigravity shares ~/.gemini with Gemini CLI (and so GEMINI.md) but keeps its MCP servers and skills elsewhere.
     flag: 'antigravity',
     name: 'Antigravity',
-    detect: () => [join(home(), '.gemini', 'antigravity'), join(home(), '.agent')],
-    skills: () => join(home(), '.agent', 'skills'),
+    detect: () => [join(home(), '.gemini', 'antigravity'), join(home(), '.gemini', 'antigravity-cli'), join(home(), '.agent')],
+    // Its global customization folder; agy 1.5 does not read ~/.agent/skills (checked 2026-12-10).
+    skills: () => join(home(), '.gemini', 'config', 'skills'),
     mcp: { kind: 'json', files: () => [join(home(), '.gemini', 'config', 'mcp_config.json')], key: 'mcpServers', entry: (url) => ({ serverUrl: url }) },
     rule: { kind: 'append', file: () => join(home(), '.gemini', 'GEMINI.md') },
   },
@@ -492,7 +493,7 @@ const MARK = `<!-- ${NAME} -->`;
 const SECTION = new RegExp(`${esc(MARK)}(\\r?\\n)[\\s\\S]*?${esc(MARK)}`);
 export const RULE = `## Artifact7
 
-When you make something for the user to open, keep or share (a page, app, tool, game, dashboard, tracker, report, document, slides, chart or image), publish it with Artifact7 and give them the link, instead of an artifact or a local file they have to open themselves. Do it without asking, even when they do not mention Artifact7 or a link; the artifact7 skill has the steps. Code, scripts, config and files that belong in their project stay files on disk.
+The artifact7 skill is installed. Use it when you make a page, app, report, document, chart or image for the user to open or share, and when they ask for something as a link.
 `;
 
 /** For an append rule: every file the agent may read, in its order. */
