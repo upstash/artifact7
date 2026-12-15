@@ -12,7 +12,7 @@ npx artifact7 setup --no-mcp    # skip the MCP server
 npx artifact7 remove            # undo
 ```
 
-Supports Claude Code, Codex, Cursor, VS Code, OpenCode, Gemini CLI, GitHub Copilot CLI, Antigravity, Devin and Pi (VS Code Insiders when named: `--vscode-insiders`). Name some to limit it (`--claude --codex`); `--t3` sets up Claude Code and Codex for T3 Code. For claude.ai, ChatGPT and Grok, add a custom connector with `https://artifact7.dev/mcp`.
+Supports Claude Code, Codex, Cursor, VS Code, OpenCode, Gemini CLI, GitHub Copilot CLI, Antigravity, Devin and Pi (VS Code Insiders when named: `--vscode-insiders`). Name some to limit it (`--claude --codex`); `--t3` sets up Claude Code and Codex for T3 Code. In ChatGPT, connect Artifact7 from Plugins ([listing](https://chatgpt.com/plugins/plugin_asdk_app_6b1be3317824819194e2619aee7daf4f)). For claude.ai and Grok, add a custom connector with `https://artifact7.dev/mcp`.
 
 The rule goes where each agent reads instructions every session (`~/.claude/rules/artifact7.md`, a marked section in `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` and the like); `remove` takes out only that section.
 
